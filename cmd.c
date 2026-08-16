@@ -2221,8 +2221,7 @@ functions_done:
 		goto done;
 
 // check cvars
-	// Xonotic is still maintained so we don't want to hide problems from getting fixed
-	if (!Cvar_Command(cmd) && (host.framecount > 0 || gamemode == GAME_XONOTIC))
+	if (!Cvar_Command(cmd) && (host.framecount > 0 || developer.integer > 0))
 		Con_Printf(CON_WARN "Unknown command \"%s\"\n", Cmd_Argv(cmd, 0));
 done:
 	cmd->cbuf->tokenizebufferpos = oldpos;
