@@ -135,6 +135,15 @@ static qbool Key_History_Get_foundCommand(void)
 	return true;
 }
 
+/* True while a history search result is pending and the line
+ * hasn't been edited since (Key_History_Find_* store the line
+ * in history_searchstring)
+ */
+static qbool Key_History_SearchPending(void)
+{
+	return history_matchfound && !strcmp(key_line + 1, history_searchstring);
+}
+
 static void Key_History_Up(void)
 {
 	if(history_line == -1) // editing the "new" line
@@ -1117,6 +1126,7 @@ static int Key_Convert_NumPadKey(int key)
 #define SUGGEST_KEY_IGNORED 0
 static int Key_HandleSuggestKeys(int key, int *linepos, qbool is_console)
 {
+
 	if (Suggest_Available())
 	{
 		if (key == K_TAB && KM_NONE)
@@ -1178,7 +1188,9 @@ static void Key_Console(cmd_state_t *cmd, int key, int unicode)
 	if (linepos >= 0)
 	{
 		key_linepos = linepos;
-		Suggest_UpdateEntries(cmd, true);
+
+		if (!Key_History_SearchPending())
+			Suggest_UpdateEntries(cmd, true);
 		return;
 	}
 
@@ -1231,6 +1243,7 @@ static void Key_Console(cmd_state_t *cmd, int key, int unicode)
 		if (key == 'f' && KM_CTRL)
 		{
 			Key_History_Find_All();
+			Suggest_Clear();
 			return;
 		}
 		// Search forwards/backwards, pointing the history's index to the
@@ -1239,11 +1252,13 @@ static void Key_Console(cmd_state_t *cmd, int key, int unicode)
 		if (key == 'r' && KM_CTRL_SHIFT)
 		{
 			Key_History_Find_Forwards();
+			Suggest_Clear();
 			return;
 		}
 		if (key == 'r' && KM_CTRL)
 		{
 			Key_History_Find_Backwards();
+			Suggest_Clear();
 			return;
 		}
 
@@ -1357,7 +1372,8 @@ add_char:
 		return;
 
 	key_linepos = Key_AddChar(unicode, true);
-	Suggest_UpdateEntries(cmd, true);
+	if (!Key_History_SearchPending())
+		Suggest_UpdateEntries(cmd, true);
 }
 
 //============================================================================
