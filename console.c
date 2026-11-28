@@ -1801,16 +1801,12 @@ static void Con_DrawInput(qbool is_console, float x, float v, float inputsize)
 	if (suggest.built_for_console == is_console && Suggest_Available() && linepos == y)
 	{
 		const SuggestEntry *e = &suggest.entries[suggest.selected_index];
+		char plain[sizeof(e->text)];
+		qbool is_nick = (e->type == SUGGEST_ENTRY_TYPE_NICK || e->type == SUGGEST_ENTRY_TYPE_MENTION);
 		int wordstart = suggest.word_start;
 		int typed_len;
-		vec4_t color;      /* Color used to render the ghost text */
+		vec4_t color = {0.4f, 1.0f, 0.4f, 0.5f};     /* Color used to render the ghost text */
 		const char *ghost; /* Text rendered after the input cursor */
-
-		/* Nicks carry their own color, use them */
-		if (e->type == SUGGEST_ENTRY_TYPE_MENTION || e->type == SUGGEST_ENTRY_TYPE_NICK)
-			Vector4Set(color, 1.0f, 1.0f, 1.0f, 1.0f);
-		else
-			Vector4Set(color, 0.4f, 1.0f, 0.4f, 0.5f); /* Dim green for non nick entries */
 
 		if (e->type == SUGGEST_ENTRY_TYPE_NICK)
 			wordstart -= e->nick_offset;
@@ -1821,10 +1817,14 @@ static void Con_DrawInput(qbool is_console, float x, float v, float inputsize)
 		typed_len = linepos - wordstart;
 		if (typed_len > 0)
 		{
-			/* Partially entered nicks have color codes, that bleed into the editline.
-			 * Skip those.
-			 */
 			ghost = Suggest_SkipColoredChars(e->text, typed_len);
+
+			/* nicks carry their own color codes, draw them plain */
+			if (is_nick)
+			{
+				Suggest_StripColoredChars(ghost, plain, sizeof(plain));
+				ghost = plain;
+			}
 
 			if (*ghost)
 			{
@@ -3554,6 +3554,30 @@ const char *Suggest_SkipColoredChars(const char *text, int n) {
     }
   }
   return text;
+}
+
+void Suggest_StripColoredChars(const char *in, char *out, size_t outsize)
+{
+	size_t o = 0;
+
+	while (*in && o + 2 < outsize)
+	{
+		if (in[0] == '^' && in[1] == '^')
+		{
+			/* Keep the escaped caret '^^' */
+			out[o++] = '^';
+			out[o++] = '^';
+			in += 2;
+		}
+		else if (in[0] == '^' && SUGGEST_ISDIGIT(in[1]))
+			in += 2;
+		else if (in[0] == '^' && in[1] == 'x' && in[2] && in[3] && in[4] &&
+				SUGGEST_ISXDIGIT(in[2]) && SUGGEST_ISXDIGIT(in[3]) && SUGGEST_ISXDIGIT(in[4]))
+			in += 5;
+		else
+			out[o++] = *in++;
+	}
+	out[o] = 0;
 }
 
 /* Append an entry to the global entries list. */

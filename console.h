@@ -223,5 +223,6 @@ int         Suggest_Accept(void);
 void        Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console);
 void        Suggest_DrawPopup(float x, float y, float inputsize, dp_font_t *fnt);
 const char *Suggest_SkipColoredChars(const char *text, int n);
+void        Suggest_StripColoredChars(const char *in, char *out, size_t outsize);
 #endif
 
