@@ -3769,6 +3769,18 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 	if (aliaslist) Mem_Free((void *)aliaslist);
 }
 
+static int Suggest_EntryCompare(const void *a, const void *b)
+{
+	const SuggestEntry *ea = (const SuggestEntry *)a;
+	const SuggestEntry *eb = (const SuggestEntry *)b;
+	int c = strcasecmp(ea->text, eb->text);
+
+	/* if the names are similar, then use the enum ordering
+	 * of SuggestEntryType to decide the order.
+	 */
+	return c ? c : (int)ea->type - (int)eb->type;
+}
+
 void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 {
 	char *line;
@@ -3880,6 +3892,12 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 		if (!is_console && !acts_like_commandline)
 			Suggest_SearchNicks(&n, line, linepos, s, is_console);
 	}
+
+	/* Sort the entries, ignore nicks and mention */
+	if (n > 1 && suggest.entries[0].type != SUGGEST_ENTRY_TYPE_NICK
+	          && suggest.entries[0].type != SUGGEST_ENTRY_TYPE_MENTION)
+		qsort(suggest.entries, n, sizeof(SuggestEntry), Suggest_EntryCompare);
+
 	suggest.entry_count = n;
 }
 
