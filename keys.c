@@ -1124,7 +1124,7 @@ static int Key_Convert_NumPadKey(int key)
  */
 #define SUGGEST_KEY_HANDLED 1
 #define SUGGEST_KEY_IGNORED 0
-static int Key_HandleSuggestKeys(int key, int *linepos, qbool is_console)
+static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool is_console)
 {
 
 	if (Suggest_Available())
@@ -1132,6 +1132,8 @@ static int Key_HandleSuggestKeys(int key, int *linepos, qbool is_console)
 		if (key == K_TAB && KM_NONE)
 		{
 			*linepos = Suggest_Accept();
+			if (is_console || chat_mode < 0)
+				Suggest_UpdateEntries(cmd, is_console);
 			return SUGGEST_KEY_HANDLED;
 		}
 		if (key == 'c' && KM_CTRL)
@@ -1181,7 +1183,7 @@ static void Key_Console(cmd_state_t *cmd, int key, int unicode)
 	if (keydown[K_CTRL] && keydown[K_ALT])
 		goto add_char;
 
-	if (Key_HandleSuggestKeys(key, &key_linepos, true) == SUGGEST_KEY_HANDLED)
+	if (Key_HandleSuggestKeys(cmd, key, &key_linepos, true) == SUGGEST_KEY_HANDLED)
 		return;
 
 	linepos = Key_Parse_CommonKeys(cmd, true, key, unicode);
@@ -1406,7 +1408,7 @@ Key_Message (cmd_state_t *cmd, int key, int ascii)
 		return;
 	}
 
-	if(Key_HandleSuggestKeys(key, &chat_bufferpos, false) == SUGGEST_KEY_HANDLED)
+	if(Key_HandleSuggestKeys(cmd, key, &chat_bufferpos, false) == SUGGEST_KEY_HANDLED)
 		return;
 
 	linepos = Key_Parse_CommonKeys(cmd, false, key, ascii);
