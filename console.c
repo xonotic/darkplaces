@@ -3936,6 +3936,7 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 
 	/* Save the old state */
 	qbool was_visible = suggest.popup_visible;
+	qbool opened_for_mentions = false;
 
 	Suggest_Clear();
 
@@ -3977,6 +3978,7 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 	{
 		Suggest_AddNicks(&n, word);
 		did_special = true;
+		opened_for_mentions = !is_console && wordlen == 1;
 	}
 
 	space = acts_like_commandline ? strchr(line + linestart, ' ') : NULL;
@@ -4055,6 +4057,9 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 	else
 	{
 		suggest.popup_visible = was_visible;
+
+		if (opened_for_mentions)
+			suggest.popup_visible = true;
 	}
 }
 
