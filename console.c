@@ -3310,6 +3310,11 @@ SuggestState suggest;
 cvar_t suggest_enable_popup = {CF_ARCHIVE | CF_CLIENT, "suggest_enable_popup", "1",
                                "Enable the suggestion popup. (0 = Disable, 1 = Enable)"};
 
+static cvar_t suggest_sort_mode = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_sort_mode", "1",
+	"Ordering of the suggestion list. (0 = plain alphabetical, punctuation before letters, 1 = punctuation last)"
+};
 
 
 /* Helpers */
@@ -3432,6 +3437,7 @@ void Suggest_Init(void)
 
   /* Register cvars */
   Cvar_RegisterVariable(&suggest_enable_popup);
+	Cvar_RegisterVariable(&suggest_sort_mode);
 }
 
 void Suggest_Clear(void)
@@ -3785,11 +3791,52 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 	if (aliaslist) Mem_Free((void *)aliaslist);
 }
 
+/* Rank characters for sorting, end of string first
+ * then digits, then letters, then all punctuations
+ * last. Case is ignored.
+ */
+static int Suggest_CharRank(unsigned char c)
+{
+	c = (unsigned char)tolower(c);
+
+	if (c == 0)
+		return 0; /* End of string */
+	if (c >= '0' && c <= '9')
+		return 1000 + c;
+	if ((c >= 'a' && c <= 'z') || c >= 128)
+		return 2000 + c; /* letters and utf bytes */
+	return 3000 + c; /* Punctuations */
+}
+
+static int Suggest_NameCompare(const char *a, const char *b)
+{
+	for (;; a++, b++)
+	{
+		int ra = Suggest_CharRank((unsigned char)*a);
+		int rb = Suggest_CharRank((unsigned char)*b);
+		if (ra != rb)
+			return ra - rb;
+		if (!*a)
+			return 0;
+	}
+}
+
 static int Suggest_EntryCompare(const void *a, const void *b)
 {
 	const SuggestEntry *ea = (const SuggestEntry *)a;
 	const SuggestEntry *eb = (const SuggestEntry *)b;
-	int c = strcasecmp(ea->text, eb->text);
+	int c;
+
+	switch (suggest_sort_mode.integer)
+	{
+		case 0:
+			c = strcasecmp(ea->text, eb->text);
+			break;
+		case 1:
+		default:
+			c = Suggest_NameCompare(ea->text, eb->text);
+			break;
+	}
 
 	/* if the names are similar, then use the enum ordering
 	 * of SuggestEntryType to decide the order.
