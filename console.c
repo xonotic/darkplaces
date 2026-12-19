@@ -3321,99 +3321,104 @@ cvar_t suggest_enable_popup = {CF_ARCHIVE | CF_CLIENT, "suggest_enable_popup", "
  *       ask me.
  */
 
-static cmd_function_t **Suggest_BuildCmdList(cmd_state_t *cmd, const char *partial)
+static size_t Suggest_CmdMatches(cmd_state_t *cmd, const char *partial, cmd_function_t **buf)
 {
 	cmd_function_t *func;
-	cmd_function_t **buf;
-	size_t len = 0;
-	size_t bpos = 0;
-	size_t sizeofbuf;
-	size_t match_count;
+	size_t len = strlen(partial), n = 0;
 
-	match_count = Cmd_CompleteCountPossible(cmd, partial);
-
-	if (!match_count) return NULL; /* found no matches */
-	sizeofbuf = (match_count + 1) * sizeof(cmd_function_t *);
-
-	len = strlen(partial);
-	buf = (cmd_function_t **)Mem_Alloc(tempmempool, sizeofbuf);
-
-	// Look for userdefined commands.
 	for (func = cmd->userdefined->qc_functions; func; func = func->next)
 		if (!strncasecmp(partial, func->name, len))
-			buf[bpos++] = func;
+		{
+			if (buf) buf[n] = func;
+			n++;
+		}
 
-	// Look for engine built-in commands.
 	for (func = cmd->engine_functions; func; func = func->next)
 		if (!strncasecmp(partial, func->name, len))
-			buf[bpos++] = func;
+		{
+			if (buf) buf[n] = func;
+			n++;
+		}
+	return n;
+}
 
-	buf[bpos] = NULL;
+static cmd_function_t **Suggest_BuildCmdList(cmd_state_t *cmd, const char *partial)
+{
+	cmd_function_t **buf;
+	size_t count = Suggest_CmdMatches(cmd, partial, NULL);
+
+	if (!count) return NULL;
+
+	buf = (cmd_function_t **)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
+	Suggest_CmdMatches(cmd, partial, buf);
+	buf[count] = NULL;
 	return buf;
+}
+
+static size_t Suggest_CvarMatches(cvar_state_t *cvars, const char *partial, unsigned neededflags, SuggestCvarMatch *buf)
+{
+	const cvar_t *cvar;
+	size_t len = strlen(partial), n = 0;
+
+	for (cvar = cvars->vars; cvar; cvar = cvar->next)
+	{
+		if (!strncasecmp(partial, cvar->name, len) && (cvar->flags & neededflags))
+		{
+			if (buf) { buf[n].name = cvar->name; buf[n].cvar = cvar; }
+			n++;
+		}
+		else
+		{
+			char **alias;
+			for (alias = cvar->aliases; alias && *alias; alias++)
+				if (!strncasecmp(partial, *alias, len) && (cvar->flags & neededflags))
+				{
+					if (buf) { buf[n].name = *alias; buf[n].cvar = cvar; }
+					n++;
+				}
+		}
+	}
+	return n;
 }
 
 static SuggestCvarMatch *Suggest_BuildCvarList(cvar_state_t *cvars, const char *partial, unsigned neededflags)
 {
-	const cvar_t *cvar;
-	size_t len = 0;
-	size_t bpos = 0;
-	size_t sizeofbuf;
-	size_t match_count;
 	SuggestCvarMatch *buf;
+	size_t count = Suggest_CvarMatches(cvars, partial, neededflags, NULL);
 
-	match_count = Cvar_CompleteCountPossible(cvars, partial, neededflags);
-
-	if (!match_count) return NULL;
-
-	sizeofbuf = (match_count + 1) * sizeof(SuggestCvarMatch);
-
-	len = strlen(partial);
-	buf = (SuggestCvarMatch *) Mem_Alloc(tempmempool, sizeofbuf);
-
-	for (cvar = cvars->vars; cvar; cvar = cvar->next)
-		if (!strncasecmp(partial, cvar->name, len) && (cvar->flags & neededflags)) {
-			buf[bpos].name = cvar->name;
-			buf[bpos].cvar = cvar;
-			bpos++;
-		} else {
-			for (char **alias = cvar->aliases; alias && *alias; alias++)
-				if (!strncasecmp(partial, *alias, len) && (cvar->flags & neededflags)) {
-					buf[bpos].name = *alias;
-					buf[bpos].cvar = cvar;
-					bpos++;
-				}
-		}
-	buf[bpos].name = NULL;
-	buf[bpos].cvar = NULL;
+	if (!count) return NULL;
+	buf = (SuggestCvarMatch *)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
+	Suggest_CvarMatches(cvars, partial, neededflags, buf);
+	buf[count].name = NULL;
+	buf[count].cvar = NULL;
 	return buf;
 }
 
+static size_t Suggest_AliasMatches(cmd_state_t *cmd, const char *partial, cmd_alias_t **buf)
+{
+	cmd_alias_t *alias;
+	size_t len = strlen(partial), n = 0;
+
+	for (alias = cmd->userdefined->alias; alias; alias = alias->next)
+		if (!strncasecmp(partial, alias->name, len))
+		{
+			if (buf) buf[n] = alias;
+			n++;
+		}
+	return n;
+}
 
 static cmd_alias_t **Suggest_BuildAliasList(cmd_state_t *cmd, const char *partial)
 {
-	cmd_alias_t *alias;
-	size_t len = 0;
-	size_t bpos = 0;
-	size_t sizeofbuf;
-	size_t match_count;
 	cmd_alias_t **buf;
+	size_t count = Suggest_AliasMatches(cmd, partial, NULL);
 
-	match_count = Cmd_CompleteAliasCountPossible(cmd, partial);
-
-	if (!match_count) return NULL;
-
-	sizeofbuf = (match_count + 1) * sizeof (cmd_alias_t *);
-
-	len = strlen(partial);
-	buf = (cmd_alias_t **)Mem_Alloc(tempmempool, sizeofbuf);
-	for (alias = cmd->userdefined->alias; alias; alias = alias->next)
-		if (!strncasecmp(partial, alias->name, len))
-			buf[bpos++] = alias;
-
-	buf[bpos] = NULL;
+	if (!count) return NULL;
+	buf = (cmd_alias_t **)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
+	Suggest_AliasMatches(cmd, partial, buf);
+	buf[count] = NULL;
 	return buf;
 }
-
 
 /* Suggestion Implementation */
 void Suggest_Init(void)
