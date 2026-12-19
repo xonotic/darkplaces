@@ -1163,9 +1163,14 @@ static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool 
 	{
 		if (key == K_TAB && KM_NONE)
 		{
-			suggest.popup_visible = true;
-			suggest.selected_index = 0;
-			suggest.scroll_top = 0;
+			if (suggest.entry_count == 1)
+				Key_AcceptSuggestion(cmd, linepos, is_console);
+			else
+			{
+				suggest.popup_visible = true;
+				suggest.selected_index = 0;
+				suggest.scroll_top = 0;
+			}
 			return SUGGEST_KEY_HANDLED;
 		}
 		return SUGGEST_KEY_IGNORED;
@@ -1174,7 +1179,16 @@ static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool 
 	/* List mode */
 	if (key == K_TAB && KM_NONE)
 	{
-		Key_AcceptSuggestion(cmd, linepos, is_console);
+		int newpos = Suggest_CompletePrefix();
+
+		if (newpos >= 0)
+		{
+			*linepos = newpos;
+			Suggest_UpdateEntries(cmd, is_console);
+		}
+		else if (suggest.entry_count == 1 || suggest.entries[0].type == SUGGEST_ENTRY_TYPE_NICK
+				|| suggest.entries[0].type == SUGGEST_ENTRY_TYPE_MENTION)
+			Key_AcceptSuggestion(cmd, linepos, is_console);
 		return SUGGEST_KEY_HANDLED;
 	}
 

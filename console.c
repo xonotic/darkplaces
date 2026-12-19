@@ -3544,6 +3544,86 @@ int Suggest_Accept(void) {
 	return *poslinepos;
 }
 
+/* Length in bytes of the longest prefix shared by every entry (case-insensitive).
+ * The text of entry 0 is the reference. */
+static size_t Suggest_CommonPrefixLen(void)
+{
+	const char *first;
+	size_t len;
+	int i;
+
+	if (suggest.entry_count <= 0) return 0;
+
+	first = suggest.entries[0].text;
+	len = strlen(first);
+
+	for (i = 1; i < suggest.entry_count && len > 0; i++)
+	{
+		const char *t = suggest.entries[i].text;
+		size_t j = 0;
+
+		while (j < len && t[j] && tolower((unsigned char)t[j]) == tolower((unsigned char)first[j]))
+			j++;
+		len = j;
+	}
+
+	/* don't cut a UTF-8 sequence in half */
+	while (len > 0 && ((unsigned char)first[len] & 0xC0) == 0x80)
+		len--;
+
+	return len;
+}
+
+/* Extend the current word to the longest prefix shared by all suggestions.
+ * Returns the new cursor position, or -1 if nothing could be added. */
+int Suggest_CompletePrefix(void)
+{
+	char tail[MAX_INPUTLINE];
+	char *line;
+	size_t linesize;
+	int *poslinepos;
+	int i, wordstart, typed_len, common;
+
+	if (suggest.entry_count <= 1)
+		return -1;
+
+	for (i = 0; i < suggest.entry_count; i++)
+		if (suggest.entries[i].type == SUGGEST_ENTRY_TYPE_NICK ||
+		    suggest.entries[i].type == SUGGEST_ENTRY_TYPE_MENTION)
+			return -1;
+
+	if (suggest.built_for_console)
+	{
+		line = key_line;
+		linesize = sizeof(key_line);
+		poslinepos = &key_linepos;
+	}
+	else
+	{
+		line = chat_buffer;
+		linesize = sizeof(chat_buffer);
+		poslinepos = &chat_bufferpos;
+	}
+
+	wordstart = suggest.word_start;
+	typed_len = *poslinepos - wordstart;
+	common = (int)Suggest_CommonPrefixLen();
+
+	if (wordstart < 0 || typed_len < 0 || common <= typed_len)
+		return -1;
+	if (wordstart + common > (int)linesize - 2)
+		return -1;
+
+	dp_strlcpy(tail, line + *poslinepos, sizeof(tail));
+
+	memcpy(&line[wordstart], suggest.entries[0].text, common);
+	*poslinepos = wordstart + common;
+	line[*poslinepos] = 0;
+	dp_strlcat(line, tail, linesize);
+
+	return *poslinepos;
+}
+
 #define SUGGEST_ISDIGIT(c) ((c) >= '0' && (c) <= '9')
 #define SUGGEST_ISXDIGIT(c) (SUGGEST_ISDIGIT(c) || ((c) >= 'a' && (c) <= 'f') || ((c) >= 'A' && (c) <= 'F'))
 
