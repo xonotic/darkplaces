@@ -202,17 +202,17 @@ SuggestEntry;
 /* Global state of suggest subsystem. */
 typedef struct SuggestState
 {
-  SuggestEntry entries[SUGGEST_MAX_ENTRIES];  ///< Contains all the entries matched built per key stroke.
-  int entry_count;                            ///< Total number of entries.
-  int selected_index;                         ///< Index into entries, used to select and move around in the entries.
-  int scroll_top;                             ///< Pager top
-  int word_start;
-  qbool built_for_console;                    ///< Entries in #entries are for chat mode (false) or console mode (true).
+	SuggestEntry entries[SUGGEST_MAX_ENTRIES];  ///< Contains all the entries matched built per key stroke.
+	int entry_count;                            ///< Total number of entries.
+	int selected_index;                         ///< Index into entries, used to select and move around in the entries.
+	int scroll_top;                             ///< Pager top
+	int word_start;
+	qbool built_for_console;                    ///< Entries in #entries are for chat mode (false) or console mode (true)
+	qbool popup_visible;                        ///< Hide the suggestions by default, only show possible matches on TAB.
 }
 SuggestState;
 
 extern SuggestState suggest;
-extern cvar_t suggest_enable_popup;
 
 void        Suggest_Init(void);
 void        Suggest_Clear(void);

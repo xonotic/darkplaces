@@ -1835,7 +1835,8 @@ static void Con_DrawInput(qbool is_console, float x, float v, float inputsize)
 	}
 
 	/* Draw the suggestion pop up */
-	if (suggest.built_for_console == is_console && suggest_enable_popup.integer == 1)
+	if (suggest.built_for_console == is_console
+			&& suggest.popup_visible && Suggest_Available())
 		Suggest_DrawPopup(x, v, inputsize, fnt);
 }
 
@@ -3306,10 +3307,6 @@ SuggestCvarMatch;
 /* Globals */
 SuggestState suggest;
 
-/* Cvars */
-cvar_t suggest_enable_popup = {CF_ARCHIVE | CF_CLIENT, "suggest_enable_popup", "1",
-                               "Enable the suggestion popup. (0 = Disable, 1 = Enable)"};
-
 static cvar_t suggest_sort_mode = {
 	CF_ARCHIVE | CF_CLIENT,
 	"suggest_sort_mode", "1",
@@ -3428,15 +3425,15 @@ static cmd_alias_t **Suggest_BuildAliasList(cmd_state_t *cmd, const char *partia
 /* Suggestion Implementation */
 void Suggest_Init(void)
 {
-  /* Initialize the state */
-  suggest.entry_count = 0;
-  suggest.selected_index = 0;
-  suggest.scroll_top = 0;
-  suggest.word_start = 0;
-  suggest.built_for_console = true;
+	/* Initialize the state */
+	suggest.entry_count = 0;
+	suggest.selected_index = 0;
+	suggest.scroll_top = 0;
+	suggest.word_start = 0;
+	suggest.built_for_console = true;
+	suggest.popup_visible = false;
 
-  /* Register cvars */
-  Cvar_RegisterVariable(&suggest_enable_popup);
+	/* Register cvars */
 	Cvar_RegisterVariable(&suggest_sort_mode);
 }
 
@@ -3445,6 +3442,8 @@ void Suggest_Clear(void)
 	suggest.entry_count = 0;
 	suggest.selected_index = 0;
 	suggest.scroll_top = 0;
+	suggest.word_start = 0;
+	suggest.popup_visible = false;
 }
 
 /* Check whether there are any suggestions available */
@@ -3855,6 +3854,9 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 	const char *space;
 	char vabuf[1024];
 
+	/* Save the old state */
+	qbool was_visible = suggest.popup_visible;
+
 	Suggest_Clear();
 
 	suggest.built_for_console = is_console;
@@ -3962,6 +3964,18 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 		qsort(suggest.entries, n, sizeof(SuggestEntry), Suggest_EntryCompare);
 
 	suggest.entry_count = n;
+
+	/* Restore the state */
+	if (n == 0)
+	{
+		suggest.popup_visible = false;
+		suggest.selected_index = 0;
+		suggest.scroll_top = 0;
+	}
+	else
+	{
+		suggest.popup_visible = was_visible;
+	}
 }
 
 

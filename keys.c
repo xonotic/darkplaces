@@ -1124,48 +1124,91 @@ static int Key_Convert_NumPadKey(int key)
  */
 #define SUGGEST_KEY_HANDLED 1
 #define SUGGEST_KEY_IGNORED 0
+
+/* Accept the selected suggestion, refresh, and reopen the popup when the
+ * accepted word takes an argument or was a directory. */
+static void Key_AcceptSuggestion(cmd_state_t *cmd, int *linepos, qbool is_console)
+{
+	SuggestEntryType accepted = suggest.entries[suggest.selected_index].type;
+	qbool acts_like_commandline = is_console || chat_mode < 0;
+
+	*linepos = Suggest_Accept();   /* closes the popup, never executes */
+	if (is_console || chat_mode <= 0)
+	{
+		Suggest_UpdateEntries(cmd, is_console);
+
+		if (acts_like_commandline && Suggest_Available() &&
+		    (suggest.word_start == *linepos || accepted == SUGGEST_ENTRY_TYPE_DIR))
+			suggest.popup_visible = true;
+	}
+}
+
 static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool is_console)
 {
+	if (!Suggest_Available() || suggest.built_for_console != is_console)
+		return SUGGEST_KEY_IGNORED;
 
-	if (Suggest_Available())
+	/* both modes */
+	if (key == 'c' && KM_CTRL)
+	{
+		*linepos = Key_ClearEditLine(is_console);
+		Suggest_Clear();
+		return SUGGEST_KEY_HANDLED;
+	}
+
+	/* Ghost mode, only tab is ours. Enter falls through
+	 * so it executes/sends.
+	 */
+	if (!suggest.popup_visible)
 	{
 		if (key == K_TAB && KM_NONE)
 		{
-			*linepos = Suggest_Accept();
-			if (is_console || chat_mode < 0)
-				Suggest_UpdateEntries(cmd, is_console);
+			suggest.popup_visible = true;
+			suggest.selected_index = 0;
+			suggest.scroll_top = 0;
 			return SUGGEST_KEY_HANDLED;
 		}
-		if (key == 'c' && KM_CTRL)
-		{
-			*linepos = Key_ClearEditLine(is_console);
-			Suggest_Clear();
-			return SUGGEST_KEY_HANDLED;
-		}
-		if (((key == K_UPARROW || key == K_KP_UPARROW) && KM_NONE) ||
-				(key == 'k' && KM_CTRL))
-		{
-			Suggest_SelectionMove(-1);
-			return SUGGEST_KEY_HANDLED;
-		}
-		if (((key == K_DOWNARROW || key == K_KP_DOWNARROW) && KM_NONE) ||
-				(key == 'j' && KM_CTRL))
-		{
-			Suggest_SelectionMove(1);
-			return SUGGEST_KEY_HANDLED;
-		}
-		if (((key == K_PGUP || key == K_KP_PGUP ) && KM_NONE) ||
-				(key == 'k' && KM_CTRL_SHIFT))
-		{
-			Suggest_SelectionMovePage(-1);
-			return SUGGEST_KEY_HANDLED;
-		}
-		if (((key == K_PGDN || key == K_KP_PGDN) && KM_NONE) ||
-				(key == 'j' && KM_CTRL_SHIFT))
-		{
-			Suggest_SelectionMovePage(1);
-			return SUGGEST_KEY_HANDLED;
-		}
+		return SUGGEST_KEY_IGNORED;
+	}
+
+	/* List mode */
+	if (key == K_TAB && KM_NONE)
+	{
+		Key_AcceptSuggestion(cmd, linepos, is_console);
+		return SUGGEST_KEY_HANDLED;
+	}
+
+	if ((key == K_ENTER || key == K_KP_ENTER) && KM_NONE)
+	{
+		Key_AcceptSuggestion(cmd, linepos, is_console);
+		return SUGGEST_KEY_HANDLED;
+	}
+
+	if (key == K_ESCAPE && KM_NONE)
+	{
+		suggest.popup_visible = false;
+		return SUGGEST_KEY_HANDLED;
+	}
+
+	if (((key == K_UPARROW || key == K_KP_UPARROW) && KM_NONE) || (key == 'k' && KM_CTRL))
+	{
+		Suggest_SelectionMove(-1);
+		return SUGGEST_KEY_HANDLED;
+	}
+	if (((key == K_DOWNARROW || key == K_KP_DOWNARROW) && KM_NONE) ||
+			(key == 'j' && KM_CTRL)) {
+		Suggest_SelectionMove(1);
+		return SUGGEST_KEY_HANDLED;
+	}
+	if (((key == K_PGUP || key == K_KP_PGUP) && KM_NONE) ||
+			(key == 'k' && KM_CTRL_SHIFT)) {
+		Suggest_SelectionMovePage(-1);
+		return SUGGEST_KEY_HANDLED;
+	}
+	if (((key == K_PGDN || key == K_KP_PGDN) && KM_NONE) ||
+			(key == 'j' && KM_CTRL_SHIFT)) {
+		Suggest_SelectionMovePage(1);
+		return SUGGEST_KEY_HANDLED;
 	}
 	return SUGGEST_KEY_IGNORED; /* Nothing done */
 }
@@ -1388,6 +1431,9 @@ Key_Message (cmd_state_t *cmd, int key, int ascii)
 
 	key = Key_Convert_NumPadKey(key);
 
+	if(Key_HandleSuggestKeys(cmd, key, &chat_bufferpos, false) == SUGGEST_KEY_HANDLED)
+		return;
+
 	if (key == K_ENTER || key == K_KP_ENTER || ascii == 10 || ascii == 13)
 	{
 		if(chat_mode < 0)
@@ -1407,9 +1453,6 @@ Key_Message (cmd_state_t *cmd, int key, int ascii)
 		Suggest_Clear();
 		return;
 	}
-
-	if(Key_HandleSuggestKeys(cmd, key, &chat_bufferpos, false) == SUGGEST_KEY_HANDLED)
-		return;
 
 	linepos = Key_Parse_CommonKeys(cmd, false, key, ascii);
 	if (linepos >= 0)
@@ -2014,6 +2057,11 @@ Key_Event (int key, int ascii, qbool down)
 			case key_console:
 				if(down)
 				{
+					if (suggest.popup_visible && suggest.built_for_console && Suggest_Available())
+					{
+						suggest.popup_visible = false;
+						break;
+					}
 					if(key_consoleactive & KEY_CONSOLEACTIVE_FORCED)
 					{
 						key_consoleactive &= ~KEY_CONSOLEACTIVE_USER;
