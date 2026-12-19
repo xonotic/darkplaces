@@ -1109,19 +1109,6 @@ static int Key_Convert_NumPadKey(int key)
 	return key;
 }
 
-/* Handle Suggest keys all in one place, so won't have to duplicate
- * it in Key_Console & Key_Message
- *
- * Key bindings:
- * Arrow UP   | CTRL + k          -> move the selction pointer up
- * Arrow Down | CTRL + j          -> move the selction pointer down
- * Page UP    | CTRL + SHIFT + k  -> move to the prev page
- * Page Down  | CTRL + SHIFT + j  -> move to the next page
- * TAB                            -> Accept the suggestion.
- * CTRL + c                       -> Discard the line.
- *
- * Vim like key bindings, so you don't have to leave the main keys :)
- */
 #define SUGGEST_KEY_HANDLED 1
 #define SUGGEST_KEY_IGNORED 0
 
@@ -1143,6 +1130,29 @@ static void Key_AcceptSuggestion(cmd_state_t *cmd, int *linepos, qbool is_consol
 	}
 }
 
+/* Handle Suggest keys all in one place, so won't have to duplicate
+ * it in Key_Console & Key_Message
+ *
+ * Key bindings:
+ *  Ghost mode (popup hidden):
+ *    TAB                                       -> Accept if 1 match, otherwise open popup.
+ *    (other keys, e.g. ENTER)                  -> Fall through to console/chat handling.
+ *
+ *  List mode (popup visible):
+ *    TAB                                       -> Complete common prefix, accept if no
+ *                                                 extension and 1 match or nick/mention
+ *    ENTER      | KP_ENTER                     -> Accept the selected suggestion.
+ *    ESCAPE                                    -> Hide the popup, works in both console and chat.
+ *    Arrow UP   | KP_UP   | CTRL + k           -> Move the selection pointer up.
+ *    Arrow DOWN | KP_DOWN | CTRL + j           -> Move the selection pointer down.
+ *    Page UP    | KP_PGUP | CTRL + SHIFT + k   -> Move to the prev page.
+ *    Page DOWN  | KP_PGDN | CTRL + SHIFT + j   -> Move to the next page.
+ *
+ *  Both modes:
+ *    CTRL + c                                  -> Discard the line and clear suggestions.
+ *
+ * Vim like key bindings, so you don't have to leave the main keys :)
+ */
 static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool is_console)
 {
 	if (!Suggest_Available() || suggest.built_for_console != is_console)
