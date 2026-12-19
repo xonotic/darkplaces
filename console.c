@@ -3623,6 +3623,17 @@ static void Suggest_SearchMaps(int *n, const char *word)
 	FS_FreeSearch(search);
 }
 
+/* Copy s up to and including the last '/' (slash points into s) */
+static void Suggest_CopyDirPrefix(char *dst, size_t dstsize, const char *s, const char *slash)
+{
+	size_t n = (size_t)(slash - s) + 1;
+
+	if (n >= dstsize)
+		n = dstsize - 1;
+	memcpy(dst, s, n);
+	dst[n] = 0;
+}
+
 static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in)
 {
 	const char *patterns = patterns_in;
@@ -3638,7 +3649,7 @@ static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in
 		}
 		else if (slash)
 		{
-			dp_strlcpy(t, s, min(sizeof(t), (unsigned int)(slash - s + 2)));
+			Suggest_CopyDirPrefix(t, sizeof(t), s, slash);
 			dp_strlcat(t, com_token, sizeof(t));
 			search = FS_Search(t, true, true, NULL);
 		}
@@ -3660,7 +3671,7 @@ static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in
 		fssearch_t *search;
 		if (slash)
 		{
-			dp_strlcpy(t, s, min(sizeof(t), (unsigned int)(slash - s + 2)));
+			Suggest_CopyDirPrefix(t, sizeof(t), s, slash);
 			dp_strlcat(t, "*", sizeof(t));
 			search = FS_Search(t, true, true, NULL);
 		}
