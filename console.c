@@ -3316,6 +3316,15 @@ static cvar_t suggest_sort_mode = {
 
 /* Helpers */
 
+/* Decides whether `name` matches what the user typed (`partial`, `partial_len` bytes).
+ * Returns -1 for no match, otherwise a score where higher means a better match.
+ * Currently case-insensitive prefix matching only, every match scores 0.
+ */
+static int Suggest_MatchScore(const char *partial, size_t partial_len, const char *name)
+{
+	return strncasecmp(partial, name, partial_len) ? -1 : 0;
+}
+
 /* NOTE: These `Suggest_Build*` helpers are adapted from their respective implementation.
  *       The original functions didn't give access to the structs holding the data. These
  *       provide access to the raw pointers to matched structs (cvars, alias, cmd). So
@@ -3329,14 +3338,14 @@ static size_t Suggest_CmdMatches(cmd_state_t *cmd, const char *partial, cmd_func
 	size_t len = strlen(partial), n = 0;
 
 	for (func = cmd->userdefined->qc_functions; func; func = func->next)
-		if (!strncasecmp(partial, func->name, len))
+		if (Suggest_MatchScore(partial, len, func->name) >= 0)
 		{
 			if (buf) buf[n] = func;
 			n++;
 		}
 
 	for (func = cmd->engine_functions; func; func = func->next)
-		if (!strncasecmp(partial, func->name, len))
+		if (Suggest_MatchScore(partial, len, func->name) >= 0)
 		{
 			if (buf) buf[n] = func;
 			n++;
@@ -3364,7 +3373,7 @@ static size_t Suggest_CvarMatches(cvar_state_t *cvars, const char *partial, unsi
 
 	for (cvar = cvars->vars; cvar; cvar = cvar->next)
 	{
-		if (!strncasecmp(partial, cvar->name, len) && (cvar->flags & neededflags))
+		if (Suggest_MatchScore(partial, len, cvar->name) >= 0 && (cvar->flags & neededflags))
 		{
 			if (buf) { buf[n].name = cvar->name; buf[n].cvar = cvar; }
 			n++;
@@ -3373,7 +3382,7 @@ static size_t Suggest_CvarMatches(cvar_state_t *cvars, const char *partial, unsi
 		{
 			char **alias;
 			for (alias = cvar->aliases; alias && *alias; alias++)
-				if (!strncasecmp(partial, *alias, len) && (cvar->flags & neededflags))
+				if (Suggest_MatchScore(partial, len, *alias) >= 0 && (cvar->flags & neededflags))
 				{
 					if (buf) { buf[n].name = *alias; buf[n].cvar = cvar; }
 					n++;
@@ -3402,7 +3411,7 @@ static size_t Suggest_AliasMatches(cmd_state_t *cmd, const char *partial, cmd_al
 	size_t len = strlen(partial), n = 0;
 
 	for (alias = cmd->userdefined->alias; alias; alias = alias->next)
-		if (!strncasecmp(partial, alias->name, len))
+		if (Suggest_MatchScore(partial, len, alias->name) >= 0)
 		{
 			if (buf) buf[n] = alias;
 			n++;
