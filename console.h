@@ -196,6 +196,7 @@ typedef struct SuggestEntry
 	const char *description;                ///< Pointer to the description of cvar or command, NULL for everything else.
 	const char *value;                      ///< Pointer to the value of cvar or alias, NULL for everything else.
 	int nick_offset;                        ///< Only valid when #type == SUGGEST_ENTRY_TYPE_NICK.
+	int score;                              ///< Match quality, higher sorts first. 0 when the source doesn't rank.
 }
 SuggestEntry;
 

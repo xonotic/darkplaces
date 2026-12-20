@@ -3680,17 +3680,21 @@ void Suggest_StripColoredChars(const char *in, char *out, size_t outsize)
 }
 
 /* Append an entry to the global entries list. */
-static void Suggest_AddEntry(int *n, const char *text, SuggestEntryType type, const char *value, const char *description)
+static SuggestEntry *Suggest_AddEntry(int *n, const char *text, SuggestEntryType type, const char *value, const char *description)
 {
-	if (*n >= SUGGEST_MAX_ENTRIES)
-		return;
+	SuggestEntry *e;
 
-	dp_strlcpy(suggest.entries[*n].text, text, sizeof(suggest.entries[*n].text));
-	suggest.entries[*n].type = type;
-	suggest.entries[*n].value = value;
-	suggest.entries[*n].description = description;
-	suggest.entries[*n].nick_offset = 0;
-	(*n)++;
+	if (*n >= SUGGEST_MAX_ENTRIES)
+		return NULL;
+
+	e = &suggest.entries[(*n)++];
+	dp_strlcpy(e->text, text, sizeof(e->text));
+	e->type = type;
+	e->value = value;
+	e->description = description;
+	e->nick_offset = 0;
+	e->score = 0;
+	return e;
 }
 
 
@@ -3801,6 +3805,7 @@ static void Suggest_SearchNicks(int *n, char *line, int linepos, char *s, qbool 
 		e->description = NULL;
 		e->value = NULL;
 		e->nick_offset = Nicks_offset[i];
+		e->score = 0;
 		(*n)++;
 	}
 }
@@ -3834,6 +3839,7 @@ static void Suggest_AddNicks(int *n, const char *word)
 			e->value = NULL;
 			e->description = NULL;
 			e->nick_offset = -1;
+			e->score = 0;
 			(*n)++;
 		}
 	}
@@ -3914,6 +3920,10 @@ static int Suggest_EntryCompare(const void *a, const void *b)
 	const SuggestEntry *ea = (const SuggestEntry *)a;
 	const SuggestEntry *eb = (const SuggestEntry *)b;
 	int c;
+
+	/* Better matches first, equal scores fall back to the same ordering below */
+	if (ea->score != eb->score)
+		return (eb->score > ea->score) - (eb->score < ea->score);
 
 	switch (suggest_sort_mode.integer)
 	{
