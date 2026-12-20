@@ -1815,7 +1815,8 @@ static void Con_DrawInput(qbool is_console, float x, float v, float inputsize)
 			wordstart++; // since '@' is at the current pos, draw ghost text after it
 
 		typed_len = linepos - wordstart;
-		if (typed_len > 0)
+		if (typed_len > 0 &&
+				Suggest_EntryMatchesPrefix(e, (is_console ? key_line : chat_buffer) + wordstart, typed_len))
 		{
 			ghost = Suggest_SkipColoredChars(e->text, typed_len);
 
@@ -3601,6 +3602,19 @@ int Suggest_Accept(void) {
 	return *poslinepos;
 }
 
+/* Returns true if the entry can be shown or completed as a continuation
+ * of the typed text, i.e. it starts with it (case-insensitive). Entries
+ * that only matched fuzzily return false. Nick and mention entries have
+ * their own matching rules and are always accepted here.
+ */
+qbool Suggest_EntryMatchesPrefix(const SuggestEntry *e, const char *typed, int typed_len)
+{
+	if (e->type == SUGGEST_ENTRY_TYPE_NICK || e->type == SUGGEST_ENTRY_TYPE_MENTION)
+		return true;
+
+	return typed_len >= 0 && !strncasecmp(e->text, typed, (size_t)typed_len);
+}
+
 /* Length in bytes of the longest prefix shared by every entry (case-insensitive).
  * The text of entry 0 is the reference. */
 static size_t Suggest_CommonPrefixLen(void)
@@ -3670,6 +3684,11 @@ int Suggest_CompletePrefix(void)
 		return -1;
 	if (wordstart + common > (int)linesize - 2)
 		return -1;
+
+	/* A fuzzy match doesn't start with the typed word, so the common prefix is meaningless */
+	for (i = 0; i < suggest.entry_count; i++)
+		if (!Suggest_EntryMatchesPrefix(&suggest.entries[i], line + wordstart, typed_len))
+			return -1;
 
 	dp_strlcpy(tail, line + *poslinepos, sizeof(tail));
 

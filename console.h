@@ -226,5 +226,6 @@ void        Suggest_DrawPopup(float x, float y, float inputsize, dp_font_t *fnt)
 const char *Suggest_SkipColoredChars(const char *text, int n);
 void        Suggest_StripColoredChars(const char *in, char *out, size_t outsize);
 int         Suggest_CompletePrefix(void);
+qbool       Suggest_EntryMatchesPrefix(const SuggestEntry *e, const char *typed, int typed_len);
 #endif
 
