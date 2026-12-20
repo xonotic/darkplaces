@@ -3301,8 +3301,23 @@ typedef struct SuggestCvarMatch
 {
 	const char *name;   /* Matched name, can be alias or real */
 	const cvar_t *cvar; /* Pointer to the matched cvar */
+	int score;          /* Score from Suggest_MatchScore */
 }
 SuggestCvarMatch;
+
+typedef struct SuggestCmdMatch
+{
+	cmd_function_t *func; /* Pointer to the matched command */
+	int score;            /* Score from Suggest_MatchScore */
+}
+SuggestCmdMatch;
+
+typedef struct SuggestAliasMatch
+{
+	cmd_alias_t *alias;   /* Pointer to the matched alias */
+	int score;            /* Score from Suggest_MatchScore */
+}
+SuggestAliasMatch;
 
 /* Globals */
 SuggestState suggest;
@@ -3332,37 +3347,47 @@ static int Suggest_MatchScore(const char *partial, size_t partial_len, const cha
  *       ask me.
  */
 
-static size_t Suggest_CmdMatches(cmd_state_t *cmd, const char *partial, cmd_function_t **buf)
+static size_t Suggest_CmdMatches(cmd_state_t *cmd, const char *partial, SuggestCmdMatch *buf)
 {
 	cmd_function_t *func;
 	size_t len = strlen(partial), n = 0;
+	int score;
 
 	for (func = cmd->userdefined->qc_functions; func; func = func->next)
-		if (Suggest_MatchScore(partial, len, func->name) >= 0)
+		if ((score = Suggest_MatchScore(partial, len, func->name)) >= 0)
 		{
-			if (buf) buf[n] = func;
+			if (buf)
+			{
+				buf[n].func = func;
+				buf[n].score = score;
+			}
 			n++;
 		}
 
 	for (func = cmd->engine_functions; func; func = func->next)
-		if (Suggest_MatchScore(partial, len, func->name) >= 0)
+		if ((score = Suggest_MatchScore(partial, len, func->name)) >= 0)
 		{
-			if (buf) buf[n] = func;
+			if (buf)
+			{
+				buf[n].func = func;
+				buf[n].score = score;
+			}
 			n++;
 		}
 	return n;
 }
 
-static cmd_function_t **Suggest_BuildCmdList(cmd_state_t *cmd, const char *partial)
+static SuggestCmdMatch *Suggest_BuildCmdList(cmd_state_t *cmd, const char *partial)
 {
-	cmd_function_t **buf;
+	SuggestCmdMatch *buf;
 	size_t count = Suggest_CmdMatches(cmd, partial, NULL);
 
 	if (!count) return NULL;
 
-	buf = (cmd_function_t **)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
+	buf = (SuggestCmdMatch *)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
 	Suggest_CmdMatches(cmd, partial, buf);
-	buf[count] = NULL;
+	buf[count].func = NULL;
+	buf[count].score = 0;
 	return buf;
 }
 
@@ -3373,20 +3398,36 @@ static size_t Suggest_CvarMatches(cvar_state_t *cvars, const char *partial, unsi
 
 	for (cvar = cvars->vars; cvar; cvar = cvar->next)
 	{
-		if (Suggest_MatchScore(partial, len, cvar->name) >= 0 && (cvar->flags & neededflags))
+		int score = Suggest_MatchScore(partial, len, cvar->name);
+
+		if (score >= 0 && (cvar->flags & neededflags))
 		{
-			if (buf) { buf[n].name = cvar->name; buf[n].cvar = cvar; }
+			if (buf)
+			{
+				buf[n].name = cvar->name;
+				buf[n].cvar = cvar;
+				buf[n].score = score;
+			}
 			n++;
 		}
 		else
 		{
 			char **alias;
 			for (alias = cvar->aliases; alias && *alias; alias++)
-				if (Suggest_MatchScore(partial, len, *alias) >= 0 && (cvar->flags & neededflags))
+			{
+				int ascore = Suggest_MatchScore(partial, len, *alias);
+
+				if (ascore >= 0 && (cvar->flags & neededflags))
 				{
-					if (buf) { buf[n].name = *alias; buf[n].cvar = cvar; }
+					if (buf)
+					{
+						buf[n].name = *alias;
+						buf[n].cvar = cvar;
+						buf[n].score = ascore;
+					}
 					n++;
 				}
+			}
 		}
 	}
 	return n;
@@ -3402,32 +3443,39 @@ static SuggestCvarMatch *Suggest_BuildCvarList(cvar_state_t *cvars, const char *
 	Suggest_CvarMatches(cvars, partial, neededflags, buf);
 	buf[count].name = NULL;
 	buf[count].cvar = NULL;
+	buf[count].score = 0;
 	return buf;
 }
 
-static size_t Suggest_AliasMatches(cmd_state_t *cmd, const char *partial, cmd_alias_t **buf)
+static size_t Suggest_AliasMatches(cmd_state_t *cmd, const char *partial, SuggestAliasMatch *buf)
 {
 	cmd_alias_t *alias;
 	size_t len = strlen(partial), n = 0;
+	int score;
 
 	for (alias = cmd->userdefined->alias; alias; alias = alias->next)
-		if (Suggest_MatchScore(partial, len, alias->name) >= 0)
+		if ((score = Suggest_MatchScore(partial, len, alias->name)) >= 0)
 		{
-			if (buf) buf[n] = alias;
+			if (buf)
+			{
+				buf[n].alias = alias;
+				buf[n].score = score;
+			}
 			n++;
 		}
 	return n;
 }
 
-static cmd_alias_t **Suggest_BuildAliasList(cmd_state_t *cmd, const char *partial)
+static SuggestAliasMatch *Suggest_BuildAliasList(cmd_state_t *cmd, const char *partial)
 {
-	cmd_alias_t **buf;
+	SuggestAliasMatch *buf;
 	size_t count = Suggest_AliasMatches(cmd, partial, NULL);
 
 	if (!count) return NULL;
-	buf = (cmd_alias_t **)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
+	buf = (SuggestAliasMatch *)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
 	Suggest_AliasMatches(cmd, partial, buf);
-	buf[count] = NULL;
+	buf[count].alias = NULL;
+	buf[count].score = 0;
 	return buf;
 }
 
@@ -3850,10 +3898,11 @@ static void Suggest_AddNicks(int *n, const char *word)
  */
 static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word, qbool want_cmd, qbool want_cvar, qbool want_alias)
 {
-	cmd_function_t **cmdlist = NULL, **cmd_ptr = NULL;
+	SuggestCmdMatch *cmdlist = NULL, *cmd_ptr = NULL;
 	SuggestCvarMatch *cvarlist = NULL, *cvar_ptr = NULL;
-	cmd_alias_t **aliaslist = NULL, **alias_ptr = NULL;
+	SuggestAliasMatch *aliaslist = NULL, *alias_ptr = NULL;
 	const char *description;
+	SuggestEntry *e;
 
 	if (want_cmd)
 		cmdlist = Suggest_BuildCmdList(cmd, word);
@@ -3866,19 +3915,30 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 
 	/* Append the items from each list into the suggestion box */
 	if (cmdlist)
-		for (cmd_ptr = cmdlist; *cmd_ptr && *n < SUGGEST_MAX_ENTRIES; cmd_ptr++)
-			Suggest_AddEntry(n, (*cmd_ptr)->name, SUGGEST_ENTRY_TYPE_CMD, NULL, (*cmd_ptr)->description);
+		for (cmd_ptr = cmdlist; cmd_ptr->func && *n < SUGGEST_MAX_ENTRIES; cmd_ptr++)
+		{
+			e = Suggest_AddEntry(n, cmd_ptr->func->name, SUGGEST_ENTRY_TYPE_CMD, NULL, cmd_ptr->func->description);
+
+			/* add score from the match to entry */
+			if (e) e->score = cmd_ptr->score;
+		}
 
 	if (cvarlist)
 		for (cvar_ptr = cvarlist; cvar_ptr->name && *n < SUGGEST_MAX_ENTRIES; cvar_ptr++)
 		{
 			description = cvar_ptr->cvar->description ? cvar_ptr->cvar->description : NULL;
-			Suggest_AddEntry(n, cvar_ptr->name, SUGGEST_ENTRY_TYPE_CVAR, cvar_ptr->cvar->string, description);
+			e = Suggest_AddEntry(n, cvar_ptr->name, SUGGEST_ENTRY_TYPE_CVAR, cvar_ptr->cvar->string, description);
+
+			if (e) e->score = cvar_ptr->score;
 		}
 
 	if (aliaslist)
-		for (alias_ptr = aliaslist; *alias_ptr && *n < SUGGEST_MAX_ENTRIES; alias_ptr++)
-			Suggest_AddEntry(n, (*alias_ptr)->name, SUGGEST_ENTRY_TYPE_ALIAS, (*alias_ptr)->value, NULL);
+		for (alias_ptr = aliaslist; alias_ptr->alias && *n < SUGGEST_MAX_ENTRIES; alias_ptr++)
+		{
+			e = Suggest_AddEntry(n, alias_ptr->alias->name, SUGGEST_ENTRY_TYPE_ALIAS, alias_ptr->alias->value, NULL);
+
+			if (e) e->score = alias_ptr->score;
+		}
 
 	if (cmdlist)   Mem_Free((void *)cmdlist);
 	if (cvarlist)  Mem_Free((void *)cvarlist);
