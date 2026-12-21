@@ -1148,23 +1148,12 @@ static void Key_AcceptSuggestion(cmd_state_t *cmd, int *linepos, qbool is_consol
  *    Page UP    | KP_PGUP | CTRL + SHIFT + k   -> Move to the prev page.
  *    Page DOWN  | KP_PGDN | CTRL + SHIFT + j   -> Move to the next page.
  *
- *  Both modes:
- *    CTRL + c                                  -> Discard the line and clear suggestions.
- *
  * Vim like key bindings, so you don't have to leave the main keys :)
  */
 static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool is_console)
 {
 	if (!Suggest_Available() || suggest.built_for_console != is_console)
 		return SUGGEST_KEY_IGNORED;
-
-	/* both modes */
-	if (key == 'c' && KM_CTRL)
-	{
-		*linepos = Key_ClearEditLine(is_console);
-		Suggest_Clear();
-		return SUGGEST_KEY_HANDLED;
-	}
 
 	/* Ghost mode, only tab is ours. Enter falls through
 	 * so it executes/sends.
@@ -1287,6 +1276,13 @@ static void Key_Console(cmd_state_t *cmd, int key, int unicode)
 	{
 		// clear line
 		Key_History_Push();
+		key_linepos = Key_ClearEditLine(true);
+		Suggest_Clear();
+		return;
+	}
+
+	if (key == 'c' && KM_CTRL)
+	{
 		key_linepos = Key_ClearEditLine(true);
 		Suggest_Clear();
 		return;
@@ -1457,6 +1453,13 @@ Key_Message (cmd_state_t *cmd, int key, int ascii)
 
 	if(Key_HandleSuggestKeys(cmd, key, &chat_bufferpos, false) == SUGGEST_KEY_HANDLED)
 		return;
+
+	if (chat_mode < 0 && key == 'c' && KM_CTRL)
+	{
+		chat_bufferpos = Key_ClearEditLine(false);
+		Suggest_Clear();
+		return;
+	}
 
 	if (key == K_ENTER || key == K_KP_ENTER || ascii == 10 || ascii == 13)
 	{
