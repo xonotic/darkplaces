@@ -3329,16 +3329,212 @@ static cvar_t suggest_sort_mode = {
 	"Ordering of the suggestion list. (0 = plain alphabetical, punctuation before letters, 1 = punctuation last)"
 };
 
+static cvar_t suggest_fuzzy_match = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_fuzzy_match", "0",
+	"Toggle fuzzy matching algorithm. (0 = Disable, 1 = Enable)"
+};
 
 /* Helpers */
 
+/* This fuzzy matching uses a modified version of Smith-Waterman algorithm (as fzf does).
+ *
+ * Sources:
+ *	https://en.wikipedia.org/wiki/Smith%E2%80%93Waterman_algorithm
+ *	https://www.forrestthewoods.com/blog/reverse_engineering_sublime_texts_fuzzy_match/
+ *	https://github.com/junegunn/fzf/blob/0.15.0/src/algo/algo.go
+ */
+#define SUGGEST_SCORE_PREFIX        100000  /* every prefix match, always above any fuzzy score */
+#define SUGGEST_FUZZY_MIN_LEN       2       /* don't fuzzy match 1 character, matches everything */
+#define SUGGEST_FUZZY_MAX_PATTERN   32
+#define SUGGEST_FUZZY_MAX_NAME      SUGGEST_ENTRY_MAX_TEXTSIZE
+#define SUGGEST_FUZZY_NEG           (-1000000)  /* marks "no way to match here" */
+#define SUGGEST_FUZZY_VALID(v)      ((v) > SUGGEST_FUZZY_NEG / 2)
+
+/* Fuzzy scoring values */
+#define SUGGEST_FUZZY_MATCH         16  /* each matched letter */
+#define SUGGEST_FUZZY_BOUNDARY      8   /* match at name start or after a non-alphanumeric */
+#define SUGGEST_FUZZY_CAMEL         6   /* match at a lower->UPPER change */
+#define SUGGEST_FUZZY_CONSECUTIVE   5   /* match right after the previous match */
+#define SUGGEST_FUZZY_GAP_START     3   /* penalty for skipping the first letter of a gap */
+#define SUGGEST_FUZZY_GAP_EXT       1   /* penalty for each further skipped letter */
+#define SUGGEST_FUZZY_LEN_DIV       2   /* longer names lose 1 point per this many chars */
+
+/* Calculates fuzzy score of `name` against `pattern`, or -1 if the pattern's letters don't
+ * appear in the name in order (case-insensitive).
+ */
+static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name)
+{
+	/* Holds the reward for matching a pattern letter at name position `j`.
+	 * It depends on the name only, so it is computed once up front.
+	 */
+	int bonus[SUGGEST_FUZZY_MAX_NAME];
+
+	/* Two rows of the score table. Row i only reads row i-1, so we keep the
+	 * finished row (prev) and the row being filled (cur) and swap them after
+	 * each pattern letter.
+	 *
+	 * Entry j = best score with the current pattern letter matched at name[j],
+	 * or SUGGEST_FUZZY_NEG if that is impossible.
+	 */
+	int rows[2][SUGGEST_FUZZY_MAX_NAME];
+	int *prev = rows[0], *cur = rows[1], *tmp;
+	size_t nlen = strlen(name), i, j;
+
+	/* highest score in the final row, i.e. the score of the best alignment */
+	int best;
+
+	/* A pattern longer than the name can't be a subsequence of it. The other
+	 * two limits keep the arrays above a fixed size, so nothing is allocated.
+	 */
+	if (plen > SUGGEST_FUZZY_MAX_PATTERN || plen > nlen || nlen > SUGGEST_FUZZY_MAX_NAME)
+		return -1;
+
+	/* Calculate bonus for matching at each position of the name */
+	for (j = 0; j < nlen; j++)
+	{
+		unsigned char c = (unsigned char)name[j];
+		unsigned char p = j ? (unsigned char)name[j - 1] : 0;
+
+		/* Word starts get a bonus, because that is where people type initials.
+		 *  - start of the name, or a letter/digit right after a separator like
+		 *    `_` or `.` gets the SUGGEST_FUZZY_BOUNDARY bonus.
+		 *
+		 *  - lower to upper case change (camelCase) inside a word gets the
+		 *    SUGGEST_FUZZY_CAMEL bonus.
+		 *
+		 *  - anything else gets 0.
+		 */
+		if (j == 0 || (!isalnum(p) && isalnum(c)))
+			bonus[j] = SUGGEST_FUZZY_BOUNDARY;
+		else if (islower(p) && isupper(c))
+			bonus[j] = SUGGEST_FUZZY_CAMEL;
+		else
+			bonus[j] = 0;
+	}
+
+	/* One pass per pattern letter. Each pass fills one row of the table. */
+	for (i = 0; i < plen; i++)
+	{
+		/* the pattern letter for this row, lower-cased so matching ignores case */
+		int pc = tolower((unsigned char)pattern[i]);
+		int carry = SUGGEST_FUZZY_NEG; /* best previous-row score reachable through a gap */
+		/* becomes 1 once this row has at least one valid cell */
+		int any = 0;
+
+		/* Walk the name left to right, filling cur[j] */
+		for (j = 0; j < nlen; j++)
+		{
+			/* Score inherited from the earlier pattern letters, before adding this
+			 * letter's own reward.
+			 */
+			int base;
+
+			/* Update the gap route. It needs a previous letter (i > 0) and room for
+			 * at least one skipped letter in between. So the previous letter sits at
+			 * j-2 or earlier (j >= 2).
+			 * This runs for every column, even where the letters don't match.
+			 * carry has to keep ageing, otherwise a long gap is charged as a short one.
+			 */
+			if (i > 0 && j >= 2)
+			{
+				/* new candidate, previous letter at j-2 with exactly one letter skipped
+				 * in between
+				 */
+				int from = SUGGEST_FUZZY_VALID(prev[j - 2]) ? prev[j - 2] - SUGGEST_FUZZY_GAP_START : SUGGEST_FUZZY_NEG;
+
+				/* every older candidate now skips one more letter, so it gets one more
+				 * extension penalty
+				 */
+				carry -= SUGGEST_FUZZY_GAP_EXT;
+
+				/* keep whichever is best. */
+				if (from > carry)
+					carry = from;
+			}
+
+			/* Assume this cell is impossible until proven otherwise. This also overwrites
+			 * whatever this array held two rows ago.
+			 */
+			cur[j] = SUGGEST_FUZZY_NEG;
+
+			/* wrong letter, this pattern letter can't go here, the cell stays impossible */
+			if (tolower((unsigned char)name[j]) != pc)
+				continue;
+
+			/* first pattern letter, nothing came before it. Leading letters of the
+			 * name are skipped, only gaps between matched letters cost points.
+			 */
+			if (i == 0)
+				base = 0;
+			else
+			{
+				/* the previous letter is somewhere earlier, with a gap in between */
+				base = carry;
+				/* the previous letter is directly to the left (no gap). Gets a
+				 * consecutive bonus, and wins if it beats the gap route.
+				 */
+				if (j >= 1 && SUGGEST_FUZZY_VALID(prev[j - 1]) && prev[j - 1] + SUGGEST_FUZZY_CONSECUTIVE > base)
+					base = prev[j - 1] + SUGGEST_FUZZY_CONSECUTIVE;
+				/* the previous letters can't be placed before this position */
+				if (!SUGGEST_FUZZY_VALID(base))
+					continue;
+			}
+
+			/* inherited score + reward for a matched letter + bonus for this position */
+			cur[j] = base + SUGGEST_FUZZY_MATCH + bonus[j];
+			any = 1;
+		}
+
+		/* No valid cell in this row. This letter can't be placed after the previous
+		 * ones. So the pattern is not a subsequence of the name.
+		 */
+		if (!any)
+			return -1;
+
+		/* The finished row becomes prev for the next letter. The old prev array is
+		 * reused as scratch space, no clearing needed because every cur[j] is written
+		 * before it is read.
+		 */
+		tmp = prev; prev = cur; cur = tmp;
+	}
+
+	/* After the last swap, prev holds the row of the last pattern letter. The best
+	 * alignment can end at any position, so take the maximum of that row.
+	 */
+	best = SUGGEST_FUZZY_NEG;
+	for (j = 0; j < nlen; j++)
+		if (prev[j] > best)
+			best = prev[j];
+
+	/* The loop above returns -1 as soon as a row has no valid cell, so the last row
+	 * has one too. Kept so `best` is never used as a score while it is still
+	 * SUGGEST_FUZZY_NEG.
+	 */
+	if (!SUGGEST_FUZZY_VALID(best))
+		return -1;
+
+	/* between equally good matches, prefer the shorter name */
+	best -= (int)(nlen / SUGGEST_FUZZY_LEN_DIV);
+
+	/* clamp at 0, so a poor match is never mistaken for the -1 "no match" value */
+	return best < 0 ? 0 : best;
+}
+
 /* Decides whether `name` matches what the user typed (`partial`, `partial_len` bytes).
  * Returns -1 for no match, otherwise a score where higher means a better match.
- * Currently case-insensitive prefix matching only, every match scores 0.
+ * A prefix match (case-insensitive) always wins with SUGGEST_SCORE_PREFIX. Otherwise,
+ * if `suggest_fuzzy_match` is on, the letters may be spread out in the name.
  */
 static int Suggest_MatchScore(const char *partial, size_t partial_len, const char *name)
 {
-	return strncasecmp(partial, name, partial_len) ? -1 : 0;
+	if (!strncasecmp(partial, name, partial_len))
+		return SUGGEST_SCORE_PREFIX;
+
+	if (suggest_fuzzy_match.integer && partial_len >= SUGGEST_FUZZY_MIN_LEN)
+		return Suggest_FuzzyScore(partial, partial_len, name);
+
+	return -1;
 }
 
 /* NOTE: These `Suggest_Build*` helpers are adapted from their respective implementation.
@@ -3493,6 +3689,7 @@ void Suggest_Init(void)
 
 	/* Register cvars */
 	Cvar_RegisterVariable(&suggest_sort_mode);
+	Cvar_RegisterVariable(&suggest_fuzzy_match);
 }
 
 void Suggest_Clear(void)
