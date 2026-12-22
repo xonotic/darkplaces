@@ -1800,18 +1800,18 @@ static void Con_DrawInput(qbool is_console, float x, float v, float inputsize)
 
 	if (suggest.built_for_console == is_console && Suggest_Available() && linepos == y)
 	{
-		const SuggestEntry *e = &suggest.entries[suggest.selected_index];
+		const suggest_entry_t *e = &suggest.entries[suggest.selected_index];
 		char plain[sizeof(e->text)];
-		qbool is_nick = (e->type == SUGGEST_ENTRY_TYPE_NICK || e->type == SUGGEST_ENTRY_TYPE_MENTION);
+		qbool is_nick = (e->type == SUGGEST_NICK || e->type == SUGGEST_MENTION);
 		int wordstart = suggest.word_start;
 		int typed_len;
 		vec4_t color = {0.4f, 1.0f, 0.4f, 0.5f};     /* Color used to render the ghost text */
 		const char *ghost; /* Text rendered after the input cursor */
 
-		if (e->type == SUGGEST_ENTRY_TYPE_NICK)
+		if (e->type == SUGGEST_NICK)
 			wordstart -= e->nick_offset;
 
-		if (e->type == SUGGEST_ENTRY_TYPE_MENTION)
+		if (e->type == SUGGEST_MENTION)
 			wordstart++; // since '@' is at the current pos, draw ghost text after it
 
 		typed_len = linepos - wordstart;
@@ -3279,7 +3279,7 @@ done:
  * ============================
  */
 
-/* NOTE: Color order must match SuggestEntryType */
+/* NOTE: Color order must match suggest_type_t */
 static const float suggest_entry_colors[][4] =
 {
 	{0.4f, 1.0f, 0.4f, 1.0f},  /* CMD: green */
@@ -3292,8 +3292,8 @@ static const float suggest_entry_colors[][4] =
 	{0.6f, 0.8f, 1.0f, 1.0f},  /* DIR: light blue */
 };
 
-static_assert(sizeof(suggest_entry_colors) / sizeof(suggest_entry_colors[0]) == SUGGEST_ENTRY_TYPE_COUNT,
-               "suggest_entry_colors must match SuggestEntryType");
+static_assert(sizeof(suggest_entry_colors) / sizeof(suggest_entry_colors[0]) == SUGGEST_COUNT,
+               "suggest_entry_colors must match suggest_type_t");
 
 /* Cvars can be aliased, in that case we need the matched name and the pointer to that
  * cvar, so description box can access it.
@@ -3321,7 +3321,7 @@ typedef struct SuggestAliasMatch
 SuggestAliasMatch;
 
 /* Globals */
-SuggestState suggest;
+suggest_state_t suggest;
 
 static cvar_t suggest_sort_mode = {
 	CF_ARCHIVE | CF_CLIENT,
@@ -3347,7 +3347,7 @@ static cvar_t suggest_fuzzy_match = {
 #define SUGGEST_SCORE_PREFIX        100000  /* every prefix match, always above any fuzzy score */
 #define SUGGEST_FUZZY_MIN_LEN       2       /* don't fuzzy match 1 character, matches everything */
 #define SUGGEST_FUZZY_MAX_PATTERN   32
-#define SUGGEST_FUZZY_MAX_NAME      SUGGEST_ENTRY_MAX_TEXTSIZE
+#define SUGGEST_FUZZY_MAX_NAME      SUGGEST_MAX_TEXT
 #define SUGGEST_FUZZY_NEG           (-1000000)  /* marks "no way to match here" */
 #define SUGGEST_FUZZY_VALID(v)      ((v) > SUGGEST_FUZZY_NEG / 2)
 
@@ -3749,7 +3749,7 @@ void Suggest_Clear(void)
 /* Check whether there are any suggestions available */
 qbool Suggest_Available(void) { return suggest.entry_count > 0; }
 
-void Suggest_SelectionMove(int dir)
+void Suggest_MoveSelection(int dir)
 {
 	if (suggest.entry_count <= 0) return;
 
@@ -3757,26 +3757,26 @@ void Suggest_SelectionMove(int dir)
 
 	if (suggest.selected_index < suggest.scroll_top)
 		suggest.scroll_top = suggest.selected_index;
-	else if (suggest.selected_index >= suggest.scroll_top + SUGGEST_POPUP_VISIBLE_ROW)
-		suggest.scroll_top = suggest.selected_index - SUGGEST_POPUP_VISIBLE_ROW + 1;
+	else if (suggest.selected_index >= suggest.scroll_top + SUGGEST_VISIBLE_ROWS)
+		suggest.scroll_top = suggest.selected_index - SUGGEST_VISIBLE_ROWS + 1;
 
 	if (suggest.selected_index == 0)
 		suggest.scroll_top = 0;
 	else if (suggest.selected_index == suggest.entry_count - 1)
-		suggest.scroll_top = max(0, suggest.entry_count - SUGGEST_POPUP_VISIBLE_ROW);
+		suggest.scroll_top = max(0, suggest.entry_count - SUGGEST_VISIBLE_ROWS);
 }
 
-void Suggest_SelectionMovePage(int dir)
+void Suggest_MovePage(int dir)
 {
 	int old_top, max_top, row;
 
 	if (suggest.entry_count <= 0) return;
 
 	old_top = suggest.scroll_top;
-	max_top = max(0, suggest.entry_count - SUGGEST_POPUP_VISIBLE_ROW);
-	row     = bound(0, suggest.selected_index - old_top, SUGGEST_POPUP_VISIBLE_ROW - 1);
+	max_top = max(0, suggest.entry_count - SUGGEST_VISIBLE_ROWS);
+	row     = bound(0, suggest.selected_index - old_top, SUGGEST_VISIBLE_ROWS - 1);
 
-	suggest.scroll_top = bound(0, old_top + dir * SUGGEST_POPUP_VISIBLE_ROW, max_top);
+	suggest.scroll_top = bound(0, old_top + dir * SUGGEST_VISIBLE_ROWS, max_top);
 
 	if (suggest.scroll_top == old_top)
 	{
@@ -3792,7 +3792,7 @@ void Suggest_SelectionMovePage(int dir)
 /* Put the currently selected suggestion into the input buffer */
 int Suggest_Accept(void)
 {
-	const SuggestEntry *entry;
+	const suggest_entry_t *entry;
 	int match_len, taillen, wordstart, *poslinepos;
 	char tail[MAX_INPUTLINE];
 	char *line;
@@ -3820,7 +3820,7 @@ int Suggest_Accept(void)
 
 	wordstart = suggest.word_start;
 
-	if (entry->type == SUGGEST_ENTRY_TYPE_NICK)
+	if (entry->type == SUGGEST_NICK)
 		wordstart -= entry->nick_offset;
 
 	if (wordstart < 0)
@@ -3834,7 +3834,7 @@ int Suggest_Accept(void)
 	memcpy(&line[wordstart], entry->text, match_len);
 	*poslinepos = wordstart + match_len;
 
-	sep = (entry->type == SUGGEST_ENTRY_TYPE_DIR) ? '/' : ' ';
+	sep = (entry->type == SUGGEST_DIR) ? '/' : ' ';
 	if (*poslinepos < (int)linesize - 1)
 		line[(*poslinepos)++] = sep;
 
@@ -3850,9 +3850,9 @@ int Suggest_Accept(void)
  * that only matched fuzzily return false. Nick and mention entries have
  * their own matching rules and are always accepted here.
  */
-qbool Suggest_EntryMatchesPrefix(const SuggestEntry *e, const char *typed, int typed_len)
+qbool Suggest_EntryMatchesPrefix(const suggest_entry_t *e, const char *typed, int typed_len)
 {
-	if (e->type == SUGGEST_ENTRY_TYPE_NICK || e->type == SUGGEST_ENTRY_TYPE_MENTION)
+	if (e->type == SUGGEST_NICK || e->type == SUGGEST_MENTION)
 		return true;
 
 	return typed_len >= 0 && !strncasecmp(e->text, typed, (size_t)typed_len);
@@ -3902,8 +3902,8 @@ int Suggest_CompletePrefix(void)
 		return -1;
 
 	for (i = 0; i < suggest.entry_count; i++)
-		if (suggest.entries[i].type == SUGGEST_ENTRY_TYPE_NICK ||
-		    suggest.entries[i].type == SUGGEST_ENTRY_TYPE_MENTION)
+		if (suggest.entries[i].type == SUGGEST_NICK ||
+		    suggest.entries[i].type == SUGGEST_MENTION)
 			return -1;
 
 	if (suggest.built_for_console)
@@ -3997,9 +3997,9 @@ void Suggest_StripColoredChars(const char *in, char *out, size_t outsize)
 }
 
 /* Append an entry to the global entries list. */
-static SuggestEntry *Suggest_AddEntry(int *n, const char *text, SuggestEntryType type, const char *value, const char *description)
+static suggest_entry_t *Suggest_AddEntry(int *n, const char *text, suggest_type_t type, const char *value, const char *description)
 {
-	SuggestEntry *e;
+	suggest_entry_t *e;
 
 	if (*n >= SUGGEST_MAX_ENTRIES)
 		return NULL;
@@ -4037,7 +4037,7 @@ static void Suggest_SearchMaps(int *n, const char *word)
 			dp_strlcpy(name, f + 5, sizeof(name));
 			if (len - 5 > 4)
 				name[len - 5 - 4] = 0;
-			Suggest_AddEntry(n, name, SUGGEST_ENTRY_TYPE_MAP, NULL, NULL);
+			Suggest_AddEntry(n, name, SUGGEST_MAP, NULL, NULL);
 		}
 	}
 	FS_FreeSearch(search);
@@ -4083,7 +4083,7 @@ static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in
 			int i;
 			for (i = 0; i < search->numfilenames && *n < SUGGEST_MAX_ENTRIES; i++)
 				if (!strncasecmp(search->filenames[i], s, strlen(s)) && FS_FileType(search->filenames[i]) == FS_FILETYPE_FILE)
-					Suggest_AddEntry(n, search->filenames[i], SUGGEST_ENTRY_TYPE_FILE, NULL, NULL);
+					Suggest_AddEntry(n, search->filenames[i], SUGGEST_FILE, NULL, NULL);
 			FS_FreeSearch(search);
 		}
 	}
@@ -4103,7 +4103,7 @@ static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in
 			int i;
 			for (i = 0; i < search->numfilenames && *n < SUGGEST_MAX_ENTRIES; i++)
 				if (!strncmp(search->filenames[i], s, strlen(s)) && FS_FileType(search->filenames[i]) == FS_FILETYPE_DIRECTORY)
-					Suggest_AddEntry(n, search->filenames[i], SUGGEST_ENTRY_TYPE_DIR, NULL, NULL);
+					Suggest_AddEntry(n, search->filenames[i], SUGGEST_DIR, NULL, NULL);
 			FS_FreeSearch(search);
 		}
 	}
@@ -4116,9 +4116,9 @@ static void Suggest_SearchNicks(int *n, char *line, int linepos, char *s, qbool 
 
 	for (i = 0; i < nickcount && *n < SUGGEST_MAX_ENTRIES; i++)
 	{
-		SuggestEntry *e = &suggest.entries[*n];
+		suggest_entry_t *e = &suggest.entries[*n];
 		dp_strlcpy(e->text, Nicks_list[i], sizeof(e->text));
-		e->type = SUGGEST_ENTRY_TYPE_NICK;
+		e->type = SUGGEST_NICK;
 		e->description = NULL;
 		e->value = NULL;
 		e->nick_offset = Nicks_offset[i];
@@ -4150,9 +4150,9 @@ static void Suggest_AddNicks(int *n, const char *word)
 			continue;
 
 		{
-			SuggestEntry *e = &suggest.entries[*n];
+			suggest_entry_t *e = &suggest.entries[*n];
 			dp_strlcpy(e->text, cl.scores[i].name, sizeof(e->text));
-			e->type = SUGGEST_ENTRY_TYPE_MENTION;
+			e->type = SUGGEST_MENTION;
 			e->value = NULL;
 			e->description = NULL;
 			e->nick_offset = -1;
@@ -4171,7 +4171,7 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 	SuggestCvarMatch *cvarlist = NULL, *cvar_ptr = NULL;
 	SuggestAliasMatch *aliaslist = NULL, *alias_ptr = NULL;
 	const char *description;
-	SuggestEntry *e;
+	suggest_entry_t *e;
 
 	if (want_cmd)
 		cmdlist = Suggest_BuildCmdList(cmd, word);
@@ -4186,7 +4186,7 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 	if (cmdlist)
 		for (cmd_ptr = cmdlist; cmd_ptr->func && *n < SUGGEST_MAX_ENTRIES; cmd_ptr++)
 		{
-			e = Suggest_AddEntry(n, cmd_ptr->func->name, SUGGEST_ENTRY_TYPE_CMD, NULL, cmd_ptr->func->description);
+			e = Suggest_AddEntry(n, cmd_ptr->func->name, SUGGEST_CMD, NULL, cmd_ptr->func->description);
 
 			/* add score from the match to entry */
 			if (e) e->score = cmd_ptr->score;
@@ -4196,7 +4196,7 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 		for (cvar_ptr = cvarlist; cvar_ptr->name && *n < SUGGEST_MAX_ENTRIES; cvar_ptr++)
 		{
 			description = cvar_ptr->cvar->description ? cvar_ptr->cvar->description : NULL;
-			e = Suggest_AddEntry(n, cvar_ptr->name, SUGGEST_ENTRY_TYPE_CVAR, cvar_ptr->cvar->string, description);
+			e = Suggest_AddEntry(n, cvar_ptr->name, SUGGEST_CVAR, cvar_ptr->cvar->string, description);
 
 			if (e) e->score = cvar_ptr->score;
 		}
@@ -4204,7 +4204,7 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 	if (aliaslist)
 		for (alias_ptr = aliaslist; alias_ptr->alias && *n < SUGGEST_MAX_ENTRIES; alias_ptr++)
 		{
-			e = Suggest_AddEntry(n, alias_ptr->alias->name, SUGGEST_ENTRY_TYPE_ALIAS, alias_ptr->alias->value, NULL);
+			e = Suggest_AddEntry(n, alias_ptr->alias->name, SUGGEST_ALIAS, alias_ptr->alias->value, NULL);
 
 			if (e) e->score = alias_ptr->score;
 		}
@@ -4246,8 +4246,8 @@ static int Suggest_NameCompare(const char *a, const char *b)
 
 static int Suggest_EntryCompare(const void *a, const void *b)
 {
-	const SuggestEntry *ea = (const SuggestEntry *)a;
-	const SuggestEntry *eb = (const SuggestEntry *)b;
+	const suggest_entry_t *ea = (const suggest_entry_t *)a;
+	const suggest_entry_t *eb = (const suggest_entry_t *)b;
 	int c;
 
 	/* Better matches first, equal scores fall back to the same ordering below */
@@ -4266,12 +4266,12 @@ static int Suggest_EntryCompare(const void *a, const void *b)
 	}
 
 	/* if the names are similar, then use the enum ordering
-	 * of SuggestEntryType to decide the order.
+	 * of suggest_type_t to decide the order.
 	 */
 	return c ? c : (int)ea->type - (int)eb->type;
 }
 
-void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
+void Suggest_Update(cmd_state_t *cmd, qbool is_console)
 {
 	char *line;
 	char *s;
@@ -4389,9 +4389,9 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 	}
 
 	/* Sort the entries, ignore nicks and mention */
-	if (n > 1 && suggest.entries[0].type != SUGGEST_ENTRY_TYPE_NICK
-	          && suggest.entries[0].type != SUGGEST_ENTRY_TYPE_MENTION)
-		qsort(suggest.entries, n, sizeof(SuggestEntry), Suggest_EntryCompare);
+	if (n > 1 && suggest.entries[0].type != SUGGEST_NICK
+	          && suggest.entries[0].type != SUGGEST_MENTION)
+		qsort(suggest.entries, n, sizeof(suggest_entry_t), Suggest_EntryCompare);
 
 	suggest.entry_count = n;
 
@@ -4428,7 +4428,7 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 	sep_h = inputsize * 0.08f;
 	footer_h = line_h;
 
-	visible_count = min(suggest.entry_count, SUGGEST_POPUP_VISIBLE_ROW);
+	visible_count = min(suggest.entry_count, SUGGEST_VISIBLE_ROWS);
 	first = suggest.scroll_top;
 	if (first > suggest.entry_count - visible_count)
 		first = max(0, suggest.entry_count - visible_count);
@@ -4458,14 +4458,14 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 		qbool selected;
 		float row_y = box_y + row * line_h;
 		int colorindex = -1;
-		SuggestEntryType type;
+		suggest_type_t type;
 
 		i = first + row;
 		selected = (i == suggest.selected_index);
 
 		type = suggest.entries[i].type;
-		if ((unsigned)type >= SUGGEST_ENTRY_TYPE_COUNT)
-			type = SUGGEST_ENTRY_TYPE_CMD;
+		if ((unsigned)type >= SUGGEST_COUNT)
+			type = SUGGEST_CMD;
 
 		color = suggest_entry_colors[type];
 
@@ -4477,7 +4477,7 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 				selected ? 1.0f : 0.75f, 0, &colorindex, false, fnt);
 
 		/* nicks carry their own color codes, skip them */
-		if (word_len > 0 && type != SUGGEST_ENTRY_TYPE_NICK && type != SUGGEST_ENTRY_TYPE_MENTION)
+		if (word_len > 0 && type != SUGGEST_NICK && type != SUGGEST_MENTION)
 		{
 			const char *text = suggest.entries[i].text;
 			qbool mask[SUGGEST_FUZZY_MAX_NAME];

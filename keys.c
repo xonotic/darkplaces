@@ -1116,16 +1116,16 @@ static int Key_Convert_NumPadKey(int key)
  * accepted word takes an argument or was a directory. */
 static void Key_AcceptSuggestion(cmd_state_t *cmd, int *linepos, qbool is_console)
 {
-	SuggestEntryType accepted = suggest.entries[suggest.selected_index].type;
+	suggest_type_t accepted = suggest.entries[suggest.selected_index].type;
 	qbool acts_like_commandline = is_console || chat_mode < 0;
 
 	*linepos = Suggest_Accept();   /* closes the popup, never executes */
 	if (is_console || chat_mode <= 0)
 	{
-		Suggest_UpdateEntries(cmd, is_console);
+		Suggest_Update(cmd, is_console);
 
 		if (acts_like_commandline && Suggest_Available() &&
-		    (suggest.word_start == *linepos || accepted == SUGGEST_ENTRY_TYPE_DIR))
+		    (suggest.word_start == *linepos || accepted == SUGGEST_DIR))
 			suggest.popup_visible = true;
 	}
 }
@@ -1183,10 +1183,10 @@ static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool 
 		if (newpos >= 0)
 		{
 			*linepos = newpos;
-			Suggest_UpdateEntries(cmd, is_console);
+			Suggest_Update(cmd, is_console);
 		}
-		else if (suggest.entry_count == 1 || suggest.entries[0].type == SUGGEST_ENTRY_TYPE_NICK
-				|| suggest.entries[0].type == SUGGEST_ENTRY_TYPE_MENTION)
+		else if (suggest.entry_count == 1 || suggest.entries[0].type == SUGGEST_NICK
+				|| suggest.entries[0].type == SUGGEST_MENTION)
 			Key_AcceptSuggestion(cmd, linepos, is_console);
 		return SUGGEST_KEY_HANDLED;
 	}
@@ -1205,22 +1205,22 @@ static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool 
 
 	if (((key == K_UPARROW || key == K_KP_UPARROW) && KM_NONE) || (key == 'k' && KM_CTRL))
 	{
-		Suggest_SelectionMove(-1);
+		Suggest_MoveSelection(-1);
 		return SUGGEST_KEY_HANDLED;
 	}
 	if (((key == K_DOWNARROW || key == K_KP_DOWNARROW) && KM_NONE) ||
 			(key == 'j' && KM_CTRL)) {
-		Suggest_SelectionMove(1);
+		Suggest_MoveSelection(1);
 		return SUGGEST_KEY_HANDLED;
 	}
 	if (((key == K_PGUP || key == K_KP_PGUP) && KM_NONE) ||
 			(key == 'k' && KM_CTRL_SHIFT)) {
-		Suggest_SelectionMovePage(-1);
+		Suggest_MovePage(-1);
 		return SUGGEST_KEY_HANDLED;
 	}
 	if (((key == K_PGDN || key == K_KP_PGDN) && KM_NONE) ||
 			(key == 'j' && KM_CTRL_SHIFT)) {
-		Suggest_SelectionMovePage(1);
+		Suggest_MovePage(1);
 		return SUGGEST_KEY_HANDLED;
 	}
 	return SUGGEST_KEY_IGNORED; /* Nothing done */
@@ -1248,7 +1248,7 @@ static void Key_Console(cmd_state_t *cmd, int key, int unicode)
 		key_linepos = linepos;
 
 		if (!Key_History_SearchPending())
-			Suggest_UpdateEntries(cmd, true);
+			Suggest_Update(cmd, true);
 		return;
 	}
 
@@ -1438,7 +1438,7 @@ add_char:
 
 	key_linepos = Key_AddChar(unicode, true);
 	if (!Key_History_SearchPending())
-		Suggest_UpdateEntries(cmd, true);
+		Suggest_Update(cmd, true);
 }
 
 //============================================================================
@@ -1485,7 +1485,7 @@ Key_Message (cmd_state_t *cmd, int key, int ascii)
 	if (linepos >= 0)
 	{
 		chat_bufferpos = linepos;
-		Suggest_UpdateEntries(cmd, false);
+		Suggest_Update(cmd, false);
 		return;
 	}
 
@@ -1497,7 +1497,7 @@ Key_Message (cmd_state_t *cmd, int key, int ascii)
 		return;							// non printable
 
 	chat_bufferpos = Key_AddChar(ascii, false);
-	Suggest_UpdateEntries(cmd, false);
+	Suggest_Update(cmd, false);
 }
 
 //============================================================================

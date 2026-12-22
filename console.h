@@ -169,41 +169,41 @@ const char *ConBuffer_GetLine(conbuffer_t *buf, int i);
  */
 
 #define SUGGEST_MAX_ENTRIES         2048       ///< Maximum number of suggestion entries
-#define SUGGEST_ENTRY_MAX_TEXTSIZE   128       ///< Max size of the text in the entry
+#define SUGGEST_MAX_TEXT   128       ///< Max size of the text in the entry
 #define SUGGEST_POPUP_WIDTH          480       ///< Clamp the text so it doesn't takeup whole screen
-#define SUGGEST_POPUP_VISIBLE_ROW     12       ///< Maximum number of visible entries in the popup
+#define SUGGEST_VISIBLE_ROWS     12       ///< Maximum number of visible entries in the popup
 
 /* Type of thing a suggestion entry refers to. */
-typedef enum SuggestEntryType
+typedef enum suggest_type_e
 {
-	SUGGEST_ENTRY_TYPE_CMD,        ///< Console command
-	SUGGEST_ENTRY_TYPE_CVAR,       ///< Console variable
-	SUGGEST_ENTRY_TYPE_NICK,       ///< Player nickname
-	SUGGEST_ENTRY_TYPE_ALIAS,      ///< Command alias
-	SUGGEST_ENTRY_TYPE_MENTION,    ///< Player mention ("@")
-	SUGGEST_ENTRY_TYPE_MAP,        ///< Map
-	SUGGEST_ENTRY_TYPE_FILE,       ///< File
-	SUGGEST_ENTRY_TYPE_DIR,        ///< Directory
-	SUGGEST_ENTRY_TYPE_COUNT       ///< Total count of types in SuggestEntryType
+	SUGGEST_CMD,        ///< Console command
+	SUGGEST_CVAR,       ///< Console variable
+	SUGGEST_NICK,       ///< Player nickname
+	SUGGEST_ALIAS,      ///< Command alias
+	SUGGEST_MENTION,    ///< Player mention ("@")
+	SUGGEST_MAP,        ///< Map
+	SUGGEST_FILE,       ///< File
+	SUGGEST_DIR,        ///< Directory
+	SUGGEST_COUNT       ///< Total count of types in suggest_type_t
 }
-SuggestEntryType;
+suggest_type_t;
 
 /* Single entry with complete detail about the item. */
-typedef struct SuggestEntry
+typedef struct suggest_entry_s
 {
-	char text[SUGGEST_ENTRY_MAX_TEXTSIZE];  ///< Text that is displayed and added to editline on accept.
-	SuggestEntryType type;                  ///< Type of entry contained in this.
+	char text[SUGGEST_MAX_TEXT];  ///< Text that is displayed and added to editline on accept.
+	suggest_type_t type;                  ///< Type of entry contained in this.
 	const char *description;                ///< Pointer to the description of cvar or command, NULL for everything else.
 	const char *value;                      ///< Pointer to the value of cvar or alias, NULL for everything else.
-	int nick_offset;                        ///< Only valid when #type == SUGGEST_ENTRY_TYPE_NICK.
+	int nick_offset;                        ///< Only valid when #type == SUGGEST_NICK.
 	int score;                              ///< Match quality, higher sorts first. 0 when the source doesn't rank.
 }
-SuggestEntry;
+suggest_entry_t;
 
 /* Global state of suggest subsystem. */
-typedef struct SuggestState
+typedef struct suggest_state_s
 {
-	SuggestEntry entries[SUGGEST_MAX_ENTRIES];  ///< Contains all the entries matched built per key stroke.
+	suggest_entry_t entries[SUGGEST_MAX_ENTRIES];  ///< Contains all the entries matched built per key stroke.
 	int entry_count;                            ///< Total number of entries.
 	int selected_index;                         ///< Index into entries, used to select and move around in the entries.
 	int scroll_top;                             ///< Pager top
@@ -211,21 +211,21 @@ typedef struct SuggestState
 	qbool built_for_console;                    ///< Entries in #entries are for chat mode (false) or console mode (true)
 	qbool popup_visible;                        ///< Hide the suggestions by default, only show possible matches on TAB.
 }
-SuggestState;
+suggest_state_t;
 
-extern SuggestState suggest;
+extern suggest_state_t suggest;
 
 void        Suggest_Init(void);
 void        Suggest_Clear(void);
 qbool       Suggest_Available(void);
-void        Suggest_SelectionMove(int dir);
-void        Suggest_SelectionMovePage(int dir);
+void        Suggest_MoveSelection(int dir);
+void        Suggest_MovePage(int dir);
 int         Suggest_Accept(void);
-void        Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console);
+void        Suggest_Update(cmd_state_t *cmd, qbool is_console);
 void        Suggest_DrawPopup(float x, float y, float inputsize, dp_font_t *fnt);
 const char *Suggest_SkipColoredChars(const char *text, int n);
 void        Suggest_StripColoredChars(const char *in, char *out, size_t outsize);
 int         Suggest_CompletePrefix(void);
-qbool       Suggest_EntryMatchesPrefix(const SuggestEntry *e, const char *typed, int typed_len);
+qbool       Suggest_EntryMatchesPrefix(const suggest_entry_t *e, const char *typed, int typed_len);
 #endif
 
