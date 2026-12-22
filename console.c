@@ -4293,7 +4293,7 @@ void Suggest_UpdateEntries(cmd_state_t *cmd, qbool is_console)
 	{
 		k = line[pos];
 		if (k == '\"' || k == ';' || k == ' ' || k == '\'' || k == '$'
-				|| (k == '{' && line[pos-1] == '$')) /* Complete after `${` is typed */
+				|| (k == '{' && pos > 0 && line[pos-1] == '$')) /* Complete after `${` is typed */
 			break;
 	}
 
