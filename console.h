@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define CONSOLE_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include "qtypes.h"
 #include "cmd.h"
 #include "lhnet.h"
@@ -197,6 +198,7 @@ typedef struct suggest_entry_s
 	const char *value;                      ///< Pointer to the value of cvar or alias, NULL for everything else.
 	int nick_offset;                        ///< Only valid when #type == SUGGEST_NICK.
 	int score;                              ///< Match quality, higher sorts first. 0 when the source doesn't rank.
+	uint32_t match[SUGGEST_MAX_TEXT / 32];  ///< One bit per byte of #text, set if it matched the typed word.
 }
 suggest_entry_t;
 

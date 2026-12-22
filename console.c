@@ -3363,7 +3363,7 @@ static cvar_t suggest_fuzzy_match = {
 /* Calculates fuzzy score of `name` against `pattern`, or -1 if the pattern's letters don't
  * appear in the name in order (case-insensitive).
  */
-static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name, qbool *mask)
+static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name, uint32_t *mask)
 {
 	/* Holds the reward for matching a pattern letter at name position `j`.
 	 * It depends on the name only, so it is computed once up front.
@@ -3541,7 +3541,7 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 
 	if (mask)
 		for (i = plen; i-- > 0; best_j = back[i][best_j])
-			mask[best_j] = true;
+			mask[best_j / 32] |= 1u << (best_j % 32);
 
 	/* between equally good matches, prefer the shorter name */
 	best -= (int)(nlen / SUGGEST_FUZZY_LEN_DIV);
@@ -3555,31 +3555,25 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
  * A prefix match (case-insensitive) always wins with SUGGEST_SCORE_PREFIX. Otherwise,
  * if `suggest_fuzzy_match` is on, the letters may be spread out in the name.
  */
-static int Suggest_MatchScore(const char *partial, size_t partial_len, const char *name)
+static int Suggest_MatchScore(const char *partial, size_t partial_len, const char *name, uint32_t *mask)
 {
-	if (!strncasecmp(partial, name, partial_len))
-		return SUGGEST_SCORE_PREFIX;
+	size_t i;
 
-	if (suggest_fuzzy_match.integer && partial_len >= SUGGEST_FUZZY_MIN_LEN)
-		return Suggest_FuzzyScore(partial, partial_len, name, NULL);
-
-	return -1;
-}
-
-/* Marks the letters of `name` that match the typed text */
-static void Suggest_MatchMask(const char *partial, size_t partial_len, const char *name, qbool *mask)
-{
-	size_t j;
-
-	memset(mask, 0, SUGGEST_FUZZY_MAX_NAME * sizeof(*mask));
+	if (mask)
+		memset(mask, 0, SUGGEST_MAX_TEXT / 32 * sizeof(*mask));
 
 	if (!strncasecmp(partial, name, partial_len))
 	{
-		for (j = 0; j < partial_len && j < SUGGEST_FUZZY_MAX_NAME && name[j]; j++)
-			mask[j] = true;
+		if (mask)
+			for (i = 0; i < partial_len && i < SUGGEST_MAX_TEXT && name[i]; i++)
+				mask[i / 32] |= 1u << (i % 32);
+		return SUGGEST_SCORE_PREFIX;
 	}
-	else if (suggest_fuzzy_match.integer && partial_len >= SUGGEST_FUZZY_MIN_LEN)
-		Suggest_FuzzyScore(partial, partial_len, name, mask);
+
+	if (suggest_fuzzy_match.integer && partial_len >= SUGGEST_FUZZY_MIN_LEN)
+		return Suggest_FuzzyScore(partial, partial_len, name, mask);
+
+	return -1;
 }
 
 /* NOTE: These `Suggest_Build*` helpers are adapted from their respective implementation.
@@ -3596,7 +3590,7 @@ static size_t Suggest_CmdMatches(cmd_state_t *cmd, const char *partial, SuggestC
 	int score;
 
 	for (func = cmd->userdefined->qc_functions; func; func = func->next)
-		if ((score = Suggest_MatchScore(partial, len, func->name)) >= 0)
+		if ((score = Suggest_MatchScore(partial, len, func->name, NULL)) >= 0)
 		{
 			if (buf)
 			{
@@ -3607,7 +3601,7 @@ static size_t Suggest_CmdMatches(cmd_state_t *cmd, const char *partial, SuggestC
 		}
 
 	for (func = cmd->engine_functions; func; func = func->next)
-		if ((score = Suggest_MatchScore(partial, len, func->name)) >= 0)
+		if ((score = Suggest_MatchScore(partial, len, func->name, NULL)) >= 0)
 		{
 			if (buf)
 			{
@@ -3640,7 +3634,7 @@ static size_t Suggest_CvarMatches(cvar_state_t *cvars, const char *partial, unsi
 
 	for (cvar = cvars->vars; cvar; cvar = cvar->next)
 	{
-		int score = Suggest_MatchScore(partial, len, cvar->name);
+		int score = Suggest_MatchScore(partial, len, cvar->name, NULL);
 
 		if (score >= 0 && (cvar->flags & neededflags))
 		{
@@ -3657,7 +3651,7 @@ static size_t Suggest_CvarMatches(cvar_state_t *cvars, const char *partial, unsi
 			char **alias;
 			for (alias = cvar->aliases; alias && *alias; alias++)
 			{
-				int ascore = Suggest_MatchScore(partial, len, *alias);
+				int ascore = Suggest_MatchScore(partial, len, *alias, NULL);
 
 				if (ascore >= 0 && (cvar->flags & neededflags))
 				{
@@ -3696,7 +3690,7 @@ static size_t Suggest_AliasMatches(cmd_state_t *cmd, const char *partial, Sugges
 	int score;
 
 	for (alias = cmd->userdefined->alias; alias; alias = alias->next)
-		if ((score = Suggest_MatchScore(partial, len, alias->name)) >= 0)
+		if ((score = Suggest_MatchScore(partial, len, alias->name, NULL)) >= 0)
 		{
 			if (buf)
 			{
@@ -4388,6 +4382,17 @@ void Suggest_Update(cmd_state_t *cmd, qbool is_console)
 			Suggest_SearchNicks(&n, line, linepos, s, is_console);
 	}
 
+	/* Record the matched bytes for highlighting. */
+	for (k = 0; k < n; k++)
+	{
+		suggest_entry_t *e = &suggest.entries[k];
+
+		if (e->type == SUGGEST_NICK || e->type == SUGGEST_MENTION)
+			memset(e->match, 0, sizeof(e->match));
+		else
+			Suggest_MatchScore(s, (size_t)wordlen, e->text, e->match);
+	}
+
 	/* Sort the entries, ignore nicks and mention */
 	if (n > 1 && suggest.entries[0].type != SUGGEST_NICK
 	          && suggest.entries[0].type != SUGGEST_MENTION)
@@ -4419,8 +4424,6 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 	char status[64];
 	qbool more_above, more_below;
 	const float *color;
-	const char *word = (suggest.built_for_console ? key_line : chat_buffer) + suggest.word_start;
-	int word_len = (suggest.built_for_console ? key_linepos : chat_bufferpos) - suggest.word_start;
 
 	if (suggest.entry_count <= 0) return;
 
@@ -4477,19 +4480,18 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 				selected ? 1.0f : 0.75f, 0, &colorindex, false, fnt);
 
 		/* nicks carry their own color codes, skip them */
-		if (word_len > 0 && type != SUGGEST_NICK && type != SUGGEST_MENTION)
+		if (type != SUGGEST_NICK && type != SUGGEST_MENTION)
 		{
 			const char *text = suggest.entries[i].text;
-			qbool mask[SUGGEST_FUZZY_MAX_NAME];
+			const uint32_t *mask = suggest.entries[i].match;
 			size_t j;
-			Suggest_MatchMask(word, (size_t)word_len, text, mask);
 
-			for (j = 0; j < SUGGEST_FUZZY_MAX_NAME && text[j]; j++)
+			for (j = 0; text[j]; j++)
 			{
 				float off;
 
 				/* a single byte of a UTF-8 character can't be drawn */
-				if (!mask[j] || (unsigned char)text[j] >= 128)
+				if (!(mask[j / 32] & (1u << (j % 32))) || (unsigned char)text[j] >= 128)
 					continue;
 
 				/* maxlen 0 means the whole string */
