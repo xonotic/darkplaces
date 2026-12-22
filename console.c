@@ -3393,6 +3393,13 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 	if (plen > SUGGEST_FUZZY_MAX_PATTERN || plen > nlen || nlen > SUGGEST_FUZZY_MAX_NAME)
 		return -1;
 
+	/* skip scoring for non-subsequences */
+	for (i = 0, j = 0; i < plen && j < nlen; j++)
+		if (tolower((unsigned char)name[j]) == tolower((unsigned char)pattern[i]))
+			i++;
+	if (i < plen)
+		return -1;
+
 	/* Calculate bonus for matching at each position of the name */
 	for (j = 0; j < nlen; j++)
 	{
