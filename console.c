@@ -3363,7 +3363,7 @@ static cvar_t suggest_fuzzy_match = {
 /* Calculates fuzzy score of `name` against `pattern`, or -1 if the pattern's letters don't
  * appear in the name in order (case-insensitive).
  */
-static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name)
+static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name, qbool *mask)
 {
 	/* Holds the reward for matching a pattern letter at name position `j`.
 	 * It depends on the name only, so it is computed once up front.
@@ -3383,6 +3383,9 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 
 	/* highest score in the final row, i.e. the score of the best alignment */
 	int best;
+
+	static short back[SUGGEST_FUZZY_MAX_PATTERN][SUGGEST_FUZZY_MAX_NAME];
+	int best_j = -1;
 
 	/* A pattern longer than the name can't be a subsequence of it. The other
 	 * two limits keep the arrays above a fixed size, so nothing is allocated.
@@ -3419,6 +3422,8 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 		/* the pattern letter for this row, lower-cased so matching ignores case */
 		int pc = tolower((unsigned char)pattern[i]);
 		int carry = SUGGEST_FUZZY_NEG; /* best previous-row score reachable through a gap */
+		int carry_pos = -1; /* where that previous letter sits */
+
 		/* becomes 1 once this row has at least one valid cell */
 		int any = 0;
 
@@ -3429,6 +3434,7 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 			 * letter's own reward.
 			 */
 			int base;
+			int from_pos = -1;
 
 			/* Update the gap route. It needs a previous letter (i > 0) and room for
 			 * at least one skipped letter in between. So the previous letter sits at
@@ -3450,7 +3456,10 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 
 				/* keep whichever is best. */
 				if (from > carry)
+				{
 					carry = from;
+					carry_pos = (int)j - 2;
+				}
 			}
 
 			/* Assume this cell is impossible until proven otherwise. This also overwrites
@@ -3471,11 +3480,16 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 			{
 				/* the previous letter is somewhere earlier, with a gap in between */
 				base = carry;
+				from_pos = carry_pos;
 				/* the previous letter is directly to the left (no gap). Gets a
 				 * consecutive bonus, and wins if it beats the gap route.
 				 */
 				if (j >= 1 && SUGGEST_FUZZY_VALID(prev[j - 1]) && prev[j - 1] + SUGGEST_FUZZY_CONSECUTIVE > base)
+				{
 					base = prev[j - 1] + SUGGEST_FUZZY_CONSECUTIVE;
+					from_pos = (int)j - 1;
+				}
+
 				/* the previous letters can't be placed before this position */
 				if (!SUGGEST_FUZZY_VALID(base))
 					continue;
@@ -3483,6 +3497,7 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 
 			/* inherited score + reward for a matched letter + bonus for this position */
 			cur[j] = base + SUGGEST_FUZZY_MATCH + bonus[j];
+			back[i][j] = (short)from_pos;
 			any = 1;
 		}
 
@@ -3505,7 +3520,10 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 	best = SUGGEST_FUZZY_NEG;
 	for (j = 0; j < nlen; j++)
 		if (prev[j] > best)
+		{
 			best = prev[j];
+			best_j = (int)j;
+		}
 
 	/* The loop above returns -1 as soon as a row has no valid cell, so the last row
 	 * has one too. Kept so `best` is never used as a score while it is still
@@ -3513,6 +3531,10 @@ static int Suggest_FuzzyScore(const char *pattern, size_t plen, const char *name
 	 */
 	if (!SUGGEST_FUZZY_VALID(best))
 		return -1;
+
+	if (mask)
+		for (i = plen; i-- > 0; best_j = back[i][best_j])
+			mask[best_j] = true;
 
 	/* between equally good matches, prefer the shorter name */
 	best -= (int)(nlen / SUGGEST_FUZZY_LEN_DIV);
@@ -3532,9 +3554,25 @@ static int Suggest_MatchScore(const char *partial, size_t partial_len, const cha
 		return SUGGEST_SCORE_PREFIX;
 
 	if (suggest_fuzzy_match.integer && partial_len >= SUGGEST_FUZZY_MIN_LEN)
-		return Suggest_FuzzyScore(partial, partial_len, name);
+		return Suggest_FuzzyScore(partial, partial_len, name, NULL);
 
 	return -1;
+}
+
+/* Marks the letters of `name` that match the typed text */
+static void Suggest_MatchMask(const char *partial, size_t partial_len, const char *name, qbool *mask)
+{
+	size_t j;
+
+	memset(mask, 0, SUGGEST_FUZZY_MAX_NAME * sizeof(*mask));
+
+	if (!strncasecmp(partial, name, partial_len))
+	{
+		for (j = 0; j < partial_len && j < SUGGEST_FUZZY_MAX_NAME && name[j]; j++)
+			mask[j] = true;
+	}
+	else if (suggest_fuzzy_match.integer && partial_len >= SUGGEST_FUZZY_MIN_LEN)
+		Suggest_FuzzyScore(partial, partial_len, name, mask);
 }
 
 /* NOTE: These `Suggest_Build*` helpers are adapted from their respective implementation.
@@ -4366,6 +4404,8 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 	char status[64];
 	qbool more_above, more_below;
 	const float *color;
+	const char *word = (suggest.built_for_console ? key_line : chat_buffer) + suggest.word_start;
+	int word_len = (suggest.built_for_console ? key_linepos : chat_bufferpos) - suggest.word_start;
 
 	if (suggest.entry_count <= 0) return;
 
@@ -4420,6 +4460,29 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 		DrawQ_String(x + 4, row_y, suggest.entries[i].text, 0, inputsize,
 				inputsize, color[0], color[1], color[2],
 				selected ? 1.0f : 0.75f, 0, &colorindex, false, fnt);
+
+		/* nicks carry their own color codes, skip them */
+		if (word_len > 0 && type != SUGGEST_ENTRY_TYPE_NICK && type != SUGGEST_ENTRY_TYPE_MENTION)
+		{
+			const char *text = suggest.entries[i].text;
+			qbool mask[SUGGEST_FUZZY_MAX_NAME];
+			size_t j;
+			Suggest_MatchMask(word, (size_t)word_len, text, mask);
+
+			for (j = 0; j < SUGGEST_FUZZY_MAX_NAME && text[j]; j++)
+			{
+				float off;
+
+				/* a single byte of a UTF-8 character can't be drawn */
+				if (!mask[j] || (unsigned char)text[j] >= 128)
+					continue;
+
+				/* maxlen 0 means the whole string */
+				off = j ? DrawQ_TextWidth(text, j, inputsize, inputsize, false, fnt) : 0;
+				DrawQ_String(x + 4 + off, row_y, text + j, 1, inputsize, inputsize,
+						1.0f, 0.5f, 0.1f, 1.0f, 0, NULL, false, fnt);
+			}
+		}
 
 		if (row < visible_count - 1)
 			DrawQ_Fill(x, row_y + line_h - sep_h, box_w, sep_h, 1, 1, 1, 0.15f, 0);
