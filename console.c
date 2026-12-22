@@ -3783,7 +3783,8 @@ void Suggest_SelectionMovePage(int dir)
 }
 
 /* Put the currently selected suggestion into the input buffer */
-int Suggest_Accept(void) {
+int Suggest_Accept(void)
+{
 	const SuggestEntry *entry;
 	int match_len, taillen, wordstart, *poslinepos;
 	char tail[MAX_INPUTLINE];
@@ -3938,23 +3939,30 @@ int Suggest_CompletePrefix(void)
 #define SUGGEST_ISDIGIT(c) ((c) >= '0' && (c) <= '9')
 #define SUGGEST_ISXDIGIT(c) (SUGGEST_ISDIGIT(c) || ((c) >= 'a' && (c) <= 'f') || ((c) >= 'A' && (c) <= 'F'))
 
-const char *Suggest_SkipColoredChars(const char *text, int n) {
-  while (*text && n > 0) {
-    if (text[0] == '^' && text[1] == '^') {
-      text += 2;
-      n--;
-    } else if (text[0] == '^' && SUGGEST_ISDIGIT(text[1])) {
-      text += 2;
-    } else if (text[0] == '^' && text[1] == 'x' && text[2] && text[3] &&
-               text[4] && SUGGEST_ISXDIGIT(text[2]) &&
-               SUGGEST_ISXDIGIT(text[3]) && SUGGEST_ISXDIGIT(text[4])) {
-      text += 5;
-    } else {
-      text++;
-      n--;
-    }
-  }
-  return text;
+const char *Suggest_SkipColoredChars(const char *text, int n)
+{
+	while (*text && n > 0)
+	{
+		if (text[0] == '^' && text[1] == '^')
+		{
+			text += 2;
+			n--;
+		}
+		else if (text[0] == '^' && SUGGEST_ISDIGIT(text[1]))
+			text += 2;
+		else if (text[0] == '^' && text[1] == 'x'
+				&& text[2] && text[3] && text[4]
+				&& SUGGEST_ISXDIGIT(text[2])
+				&& SUGGEST_ISXDIGIT(text[3])
+				&& SUGGEST_ISXDIGIT(text[4]))
+			text += 5;
+		else
+		{
+			text++;
+			n--;
+		}
+	}
+	return text;
 }
 
 void Suggest_StripColoredChars(const char *in, char *out, size_t outsize)
