@@ -3252,6 +3252,109 @@ fs_offset_t FS_Read (qfile_t* file, void* buffer, size_t buffersize)
 }
 
 
+// appends data behind the unread rest of the read buffer (file->buff_len);
+// the buffer then still starts at file->position - file->buff_len
+static void FS_FillBufferTail (qfile_t* file)
+{
+	fs_offset_t space = (fs_offset_t)sizeof (file->buff) - file->buff_len, count;
+	ztoolkit_t *ztk;
+	int error;
+
+	if (! (file->flags & QFILE_FLAG_DEFLATED))
+	{
+		count = file->real_length - file->position;
+		if (count > space)
+			count = space;
+		if (count <= 0)
+			return;
+		FILEDESC_SEEK (file->handle, file->offset + file->position, SEEK_SET);
+		count = FILEDESC_READ (file->handle, &file->buff[file->buff_len], count);
+		if (count > 0)
+		{
+			file->buff_len += count;
+			file->position += count;
+		}
+		return;
+	}
+
+	ztk = file->ztk;
+	while (space > 0 && file->position < file->real_length)
+	{
+		if (ztk->in_ind == ztk->in_len)
+		{
+			count = (fs_offset_t)(ztk->comp_length - ztk->in_position);
+			if (count > (fs_offset_t)sizeof (ztk->input))
+				count = (fs_offset_t)sizeof (ztk->input);
+			if (count <= 0)
+				return;
+			FILEDESC_SEEK (file->handle, file->offset + (fs_offset_t)ztk->in_position, SEEK_SET);
+			if (FILEDESC_READ (file->handle, ztk->input, count) != count)
+			{
+				Con_Printf ("FS_Peek: unexpected end of file\n");
+				return;
+			}
+			ztk->in_ind = 0;
+			ztk->in_len = count;
+			ztk->in_position += count;
+		}
+		ztk->zstream.next_in = &ztk->input[ztk->in_ind];
+		ztk->zstream.avail_in = (unsigned int)(ztk->in_len - ztk->in_ind);
+		ztk->zstream.next_out = &file->buff[file->buff_len];
+		ztk->zstream.avail_out = (unsigned int)space;
+		error = qz_inflate (&ztk->zstream, Z_SYNC_FLUSH);
+		if (error != Z_OK && error != Z_STREAM_END)
+		{
+			Con_Printf ("FS_Peek: Can't inflate file\n");
+			return;
+		}
+		ztk->in_ind = ztk->in_len - ztk->zstream.avail_in;
+		count = space - (fs_offset_t)ztk->zstream.avail_out;
+		file->buff_len += count;
+		file->position += count;
+		space -= count;
+		if (!count && error == Z_STREAM_END)
+			return;
+	}
+}
+
+
+/*
+====================
+FS_Peek
+
+Copies up to buffersize (at most 64) bytes from the current position without
+moving it. Unlike FS_Read + FS_Seek back it never restarts the decompression
+of a deflated file when the bytes cross the end of the read buffer.
+====================
+*/
+fs_offset_t FS_Peek (qfile_t* file, void* buffer, size_t buffersize)
+{
+	fs_offset_t avail, pos, got;
+
+	if (file->ungetc != EOF || (file->flags & QFILE_FLAG_DATA) || buffersize > 64)
+	{
+		pos = FS_Tell (file);
+		got = FS_Read (file, buffer, buffersize);
+		FS_Seek (file, pos, SEEK_SET);
+		return got;
+	}
+	avail = file->buff_len - file->buff_ind;
+	if (avail < (fs_offset_t)buffersize)
+	{
+		// keep the unread rest at the front and fill the buffer behind it
+		memmove (file->buff, &file->buff[file->buff_ind], avail);
+		file->buff_ind = 0;
+		file->buff_len = avail;
+		FS_FillBufferTail (file);
+		avail = file->buff_len;
+	}
+	if (avail > (fs_offset_t)buffersize)
+		avail = (fs_offset_t)buffersize;
+	memcpy (buffer, &file->buff[file->buff_ind], avail);
+	return avail;
+}
+
+
 /*
 ====================
 FS_Print
@@ -3745,6 +3848,73 @@ int FS_SysFileType (const char *path)
 qbool FS_SysFileExists (const char *path)
 {
 	return FS_SysFileType (path) != FS_FILETYPE_NONE;
+}
+
+/// rename a file outside the packages (absolute paths); false on failure
+qbool FS_SysRename (const char *from, const char *to)
+{
+#ifdef WIN32
+	WPATHDEF(fromw);
+	WPATHDEF(tow);
+
+	// WIDE writes up to strlen + 1 wchars
+	if (strlen(from) >= MAX_OSWPATH || strlen(to) >= MAX_OSWPATH)
+		return false;
+	WIDE(from, fromw);
+	WIDE(to, tow);
+	return _wrename(fromw, tow) == 0;
+#else
+	return rename(from, to) == 0;
+#endif
+}
+
+/// modification time (seconds since the epoch) of a file outside the packages
+/// (absolute path), without following a final symbolic link; *isregular is
+/// false for directories, symbolic links, Windows reparse points (junctions,
+/// symlinks), devices etc.; false if the path does not exist
+qbool FS_SysFileInfo (const char *path, double *mtime, qbool *isregular)
+{
+#ifdef WIN32
+	WPATHDEF(pathw);
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	unsigned long long t;
+
+	// WIDE writes up to strlen + 1 wchars
+	if (strlen(path) >= MAX_OSWPATH)
+		return false;
+	WIDE(path, pathw);
+	if (!GetFileAttributesExW(pathw, GetFileExInfoStandard, &data))
+		return false;
+	t = ((unsigned long long)data.ftLastWriteTime.dwHighDateTime << 32) | data.ftLastWriteTime.dwLowDateTime;
+	// FILETIME counts 100 ns units since 1601-01-01
+	*mtime = ((double)t - 116444736000000000.0) / 10000000.0;
+	*isregular = !(data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE));
+	return true;
+#else
+	struct stat buf;
+
+	if (lstat(path, &buf) == -1)
+		return false;
+	*mtime = (double)buf.st_mtime;
+	*isregular = S_ISREG(buf.st_mode) != 0;
+	return true;
+#endif
+}
+
+/// delete a file outside the packages (absolute path); false on failure
+qbool FS_SysRemove (const char *path)
+{
+#ifdef WIN32
+	WPATHDEF(pathw);
+
+	// WIDE writes up to strlen + 1 wchars
+	if (strlen(path) >= MAX_OSWPATH)
+		return false;
+	WIDE(path, pathw);
+	return _wremove(pathw) == 0;
+#else
+	return remove(path) == 0;
+#endif
 }
 
 /*

@@ -198,6 +198,7 @@
     <ClCompile Include="cl_collision.c" />
     <ClCompile Include="cl_demo.c" />
     <ClCompile Include="cl_demo_play.c" />
+    <ClCompile Include="sv_mvdemo.c" />
     <ClCompile Include="cl_ents.c" />
     <ClCompile Include="cl_ents4.c" />
     <ClCompile Include="cl_ents5.c" />
@@ -322,6 +323,7 @@
     <ClInclude Include="cl_collision.h" />
     <ClInclude Include="cl_demo_play.h" />
     <ClInclude Include="cl_gecko.h" />
+    <ClInclude Include="sv_mvdemo.h" />
     <ClInclude Include="cl_parse.h" />
     <ClInclude Include="cl_particles.h" />
     <ClInclude Include="cl_screen.h" />
