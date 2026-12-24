@@ -3019,6 +3019,10 @@ void SV_Physics (void)
 	// free memory for resources that are no longer referenced
 	PRVM_GarbageCollection(prog);
 
+	// multiview demo tee mode is set by QC per message; never let it leak into the next frame
+	if (prog->globaloffsets.sv_mvdemo_tee >= 0)
+		PRVM_serverglobalfloat(sv_mvdemo_tee) = 0;
+
 // let the progs know that a new frame has started
 	PRVM_serverglobaledict(self) = PRVM_EDICT_TO_PROG(prog->edicts);
 	PRVM_serverglobaledict(other) = PRVM_EDICT_TO_PROG(prog->edicts);
