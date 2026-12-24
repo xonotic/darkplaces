@@ -1606,8 +1606,9 @@ float sv_mvdemo_keyframe; // written by the engine: 1 while a keyframe (seek poi
 //MVDemo_RecorderJoin, if defined, is called with self = recorder at the first recorded frame (iskeyframe 0)
 //and inside every keyframe (iskeyframe 1), to send what ClientConnect would send a new client. Defining it
 //also declares that every viewer-dependent function handles the recorder as viewer; with
-//sv_mvdemo_omniscient -1 (default) the recorder then ignores drawonlytoclient, nodrawtoclient and
-//viewmodelforclient (it sees every player's private entities), otherwise it does not.
+//sv_mvdemo_omniscient -1 (default) and the global sv_mvdemo_recorder declared too, the recorder then
+//ignores drawonlytoclient, nodrawtoclient and viewmodelforclient (it sees every player's private
+//entities), otherwise it does not.
 
 //DP_SV_MVDEMO_TEE
 //idea: multiview demo recording
