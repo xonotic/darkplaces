@@ -168,11 +168,18 @@ qbool EntityFrameCSQC_WriteFrame (sizebuf_t *msg, int maxsize, int numnumbers, c
 	qbool sectionstarted = false;
 	const unsigned short *n;
 	prvm_edict_t *ed;
-	client_t *client = svs.clients + sv.writeentitiestoclient_clientnumber;
-	int dbframe = EntityFrameCSQC_AllocFrame(client, framenum);
-	csqcentityframedb_t *db = &client->csqcentityframehistory[dbframe];
+	client_t *client = sv.writeentitiestoclient_client;
+	// multiview demo pseudo clients are never acked and need no loss
+	// recovery, so they keep no frame history (and are not capped at
+	// NUM_CSQCENTITIES_PER_FRAME entities per frame)
+	qbool nohistory = client->mvdemo_pseudoclient;
+	int dbframe = nohistory ? -1 : EntityFrameCSQC_AllocFrame(client, framenum);
+	csqcentityframedb_t *db = nohistory ? NULL : &client->csqcentityframehistory[dbframe];
+	int dbnum = 0;
+#define CSQC_DB_FULL() (!nohistory && dbnum >= NUM_CSQCENTITIES_PER_FRAME)
+#define CSQC_DB_ADD(e, f) do { if (!nohistory) { db->entno[dbnum] = (e); db->sendflags[dbnum] = (f); } dbnum++; } while (0)
 
-	if(client->csqcentityframe_lastreset < 0)
+	if(!nohistory && client->csqcentityframe_lastreset < 0)
 		client->csqcentityframe_lastreset = framenum;
 
 	maxsize -= 24; // always fit in an empty svc_entities message (for packet loss detection!)
@@ -225,7 +232,7 @@ qbool EntityFrameCSQC_WriteFrame (sizebuf_t *msg, int maxsize, int numnumbers, c
 	{
 		if (!(client->csqcentityscope[number] & SCOPE_WANTSEND))
 			continue;
-		if(db->num >= NUM_CSQCENTITIES_PER_FRAME)
+		if(CSQC_DB_FULL())
 			goto outofspace;
 		ed = prog->edicts + number;
 		if (client->csqcentityscope[number] & SCOPE_WANTREMOVE)  // Also implies ASSUMED_EXISTING.
@@ -244,9 +251,7 @@ qbool EntityFrameCSQC_WriteFrame (sizebuf_t *msg, int maxsize, int numnumbers, c
 				MSG_WriteShort(msg, (unsigned short)number | 0x8000);
 				client->csqcentityscope[number] &= ~(SCOPE_WANTSEND | SCOPE_ASSUMED_EXISTING);
 				client->csqcentitysendflags[number] = 0xFFFFFF; // resend completely if it becomes active again
-				db->entno[db->num] = number;
-				db->sendflags[db->num] = -1;
-				db->num += 1;
+				CSQC_DB_ADD(number, -1);
 				ENTITYSIZEPROFILING_END(msg, number, 0);
 			}
 			if (msg->cursize + 17 >= maxsize)
@@ -293,7 +298,7 @@ qbool EntityFrameCSQC_WriteFrame (sizebuf_t *msg, int maxsize, int numnumbers, c
 		{
 			if (!(client->csqcentityscope[number] & SCOPE_WANTSEND))
 				continue;
-			if(db->num >= NUM_CSQCENTITIES_PER_FRAME)
+			if(CSQC_DB_FULL())
 				goto outofspace;
 			ed = prog->edicts + number;
 			if (!(client->csqcentityscope[number] & SCOPE_WANTREMOVE))
@@ -329,7 +334,7 @@ qbool EntityFrameCSQC_WriteFrame (sizebuf_t *msg, int maxsize, int numnumbers, c
 
 		if (!(client->csqcentityscope[number] & SCOPE_WANTSEND))
 			continue;
-		if(db->num >= NUM_CSQCENTITIES_PER_FRAME)
+		if(CSQC_DB_FULL())
 			goto outofspace;
 		ed = prog->edicts + number;
 		if (!(client->csqcentityscope[number] & SCOPE_WANTREMOVE))
@@ -372,9 +377,7 @@ qbool EntityFrameCSQC_WriteFrame (sizebuf_t *msg, int maxsize, int numnumbers, c
 							MSG_WriteShort(msg, (unsigned short)number | 0x8000);
 							client->csqcentityscope[number] &= ~(SCOPE_WANTSEND | SCOPE_ASSUMED_EXISTING);
 							client->csqcentitysendflags[number] = 0;
-							db->entno[db->num] = number;
-							db->sendflags[db->num] = -1;
-							db->num += 1;
+							CSQC_DB_ADD(number, -1);
 							// and take note that we have begun the svc_csqcentities
 							// section of the packet
 							sectionstarted = 1;
@@ -396,9 +399,7 @@ qbool EntityFrameCSQC_WriteFrame (sizebuf_t *msg, int maxsize, int numnumbers, c
 					{
 						// an update has been successfully written
 						client->csqcentitysendflags[number] = 0;
-						db->entno[db->num] = number;
-						db->sendflags[db->num] = sendflags;
-						db->num += 1;
+						CSQC_DB_ADD(number, sendflags);
 						client->csqcentityscope[number] &= ~SCOPE_WANTSEND;
 						client->csqcentityscope[number] |= SCOPE_EXISTED_ONCE | SCOPE_ASSUMED_EXISTING;
 						// and take note that we have begun the svc_csqcentities
@@ -426,10 +427,16 @@ outofspace:
 		MSG_WriteShort(msg, 0);
 	}
 
-	if(db->num == 0)
-		// if no single ent got added, remove the frame from the DB again, to allow
-		// for a larger history
-		EntityFrameCSQC_DeallocFrame(client, framenum);
-	
+	if (!nohistory)
+	{
+		db->num = dbnum;
+		if(dbnum == 0)
+			// if no single ent got added, remove the frame from the DB again, to allow
+			// for a larger history
+			EntityFrameCSQC_DeallocFrame(client, framenum);
+	}
+#undef CSQC_DB_FULL
+#undef CSQC_DB_ADD
+
 	return sectionstarted;
 }

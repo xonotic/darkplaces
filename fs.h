@@ -148,6 +148,8 @@ int FS_SysFileType (const char *filename);
 const char *FS_FileExists (const char *filename);
 /// Look for a file in the filesystem only
 qbool FS_SysFileExists (const char *filename);
+/// Rename a file in the filesystem only (absolute paths)
+qbool FS_SysRename (const char *from, const char *to);
 
 unsigned char *FS_Deflate(const unsigned char *data, size_t size, size_t *deflated_size, int level, mempool_t *mempool);
 unsigned char *FS_Inflate(const unsigned char *data, size_t size, size_t *inflated_size, mempool_t *mempool);

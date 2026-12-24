@@ -1571,6 +1571,59 @@ void(vector org, string modelname, float startframe, float endframe, float frame
 //The parameter provides the velocity of the entity at the time of the impact.  The z value may therefore be used to calculate how "hard" the entity struck the surface.
 //NOTE: If this field function is provided on a MOVETYPE_STEP entity, the standard sv_sound_land sound IS SUPPRESSED to allow for authors to create their own feedback.
 
+//DP_SV_MVDEMO
+//idea: multiview demo recording
+//darkplaces implementation: multiview demo recorder (sv_mvdemo.c, doc/mvdemo)
+//builtin definitions:
+entity() mvdemo_recorder = #644; // the recorder entity, or world when not recording
+string(string cmd, string arg) mvdemo_command = #645;
+//global definitions (all optional; the engine maintains them when the progs declare them):
+entity sv_mvdemo_recorder; // written by the engine: the recorder entity while a file is open, world otherwise
+float sv_mvdemo_keyframe; // written by the engine: 1 while a keyframe (seek point) is being built, else 0
+//function definitions (optional):
+//void(entity recorder, float iskeyframe) MVDemo_RecorderJoin;
+//(QC-defined callback: left commented out here, like SV_Shutdown; a mod opts in by defining the function
+//with a body, a mod that only includes this file must not appear to define it. The engine ignores a
+//declaration without a body.)
+//description:
+//The server can record a "multiview demo" (cvar sv_mvdemo, commands mvdemo_start/mvdemo_stop/mvdemo_status):
+//one file that a normal client plays as an omniscient spectator demo, plus side records with every
+//player's point of view. The recorder is an engine-allocated entity (never a client slot, no FL_CLIENT,
+//clienttype() returns CLIENTTYPE_NOTACLIENT) that is the viewer of an extra entity pass every frame, so
+//SendEntity and customizeentityforclient functions are called with it as 'to'/'other'. QC recognises it by
+//the global sv_mvdemo_recorder (never cache it across frames: it is freed when recording stops and the edict
+//number gets reused). WriteByte etc. with MSG_ONE and msg_entity = recorder, sprint, centerprint and
+//stuffcmd to the recorder go into the demo's own stream (inside the keyframe while sv_mvdemo_keyframe is 1).
+//mvdemo_command(cmd, arg):
+//  "setmatchid" id: match id of the next recording (file name and header); ignored while recording
+//  "start": reserve a file name and start at the top of the next frame; returns the reserved path or ""
+//  "stop" [seconds]: stop at the end of the current frame, or at the first frame at least <seconds> (0..30)
+//     later; returns the path of the file being closed or ""; also cancels a pending start
+//  "status": path being recorded or ""
+//  "keyframe": force a keyframe on the next recorded frame
+//  "matchid": match id of the file being recorded, or ""
+//  "lastfile": path of the last closed file or ""
+//MVDemo_RecorderJoin, if defined, is called with self = recorder at the first recorded frame (iskeyframe 0)
+//and inside every keyframe (iskeyframe 1), to send what ClientConnect would send a new client. Defining it
+//also declares that every viewer-dependent function handles the recorder as viewer; with
+//sv_mvdemo_omniscient -1 (default) the recorder then ignores drawonlytoclient, nodrawtoclient and
+//viewmodelforclient (it sees every player's private entities), otherwise it does not.
+
+//DP_SV_MVDEMO_TEE
+//idea: multiview demo recording
+//darkplaces implementation: multiview demo recorder
+//global definitions:
+float sv_mvdemo_tee; // set by QC, reset to 0 by the engine at the start of every frame
+//description:
+//While a multiview demo is recorded, messages to one player (WriteByte etc. with MSG_ONE, sprint,
+//centerprint, stuffcmd) are copied into that player's private stream in the demo. sv_mvdemo_tee
+//selects how, per builtin call:
+//  0 (default): send live and copy; a MSG_ONE to a bot is not copied (it already falls back to
+//     the broadcast stream, which the demo records)
+//  1: send live, do not copy (e.g. QC sends its own copy to the recorder)
+//  2: copy only, send nothing live (no bot fallback either)
+//Messages to the recorder itself ignore the mode. Without a recording the value has no effect.
+
 //DP_SV_POINTSOUND
 //idea: Dresk
 //darkplaces implementation: Dresk
