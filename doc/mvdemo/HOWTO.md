@@ -73,6 +73,8 @@ All paths are relative to the server's game folder, here `~/mvserver/data`.
 | `demos/mv/` | `sv_mvdemo_dir` | finished demos; created when the first file is moved there |
 | `demos/mv-recording/` | `sv_mvdemo_partdir` | the recording in progress, as `<name>.<8 hex digits>.part`; crash leftovers |
 
+Old files are deleted automatically only if you set `sv_mvdemo_maxage` (see "Disk space" below).
+
 **File names.** `<date>_<map>_<matchid>.dem`, for example `2026-12-24_18-02-11_afterslime_6b2c4c68.dem`:
 
 - `<date>`: server local time at the start, formatted by `sv_mvdemo_nameformat` (strftime);
@@ -98,6 +100,7 @@ where it was cut; seeking needs a patched client that rebuilds the index).
 | `mvdemo_status` | Not recording: whether a start is pending or waiting for players, and the last file with its size. Recording: path, match id, recorder entity, omniscient mode, frame divisor, size, duration, ticks, keyframes, bytes per second, tick CPU time (mean and max) and keyframe CPU time and size |
 | `mvdemo_start [matchid]` | Starts recording at the next server frame; the optional argument is used as the match id in the file name. Refused while recording or while a start is pending |
 | `mvdemo_stop` | Stops recording at the end of the current frame and closes the file. Without a recording it cancels a pending start, or the auto-start of this map |
+| `mvdemo_prune` | Deletes demos and leftover `.part` files older than `sv_mvdemo_maxage` days now, also while nothing is recorded (see "Disk space") |
 | `endmatch` | (game command) Ends the match, which also finishes the recording |
 
 The stop message lists the size, the number of ticks and keyframes, and the CPU time per tick.
@@ -170,7 +173,19 @@ that folder only.
 
 ### Disk space
 
-Old demos are kept until you delete them. Expect about 5 MB per file plus, per minute, 3.4 MB with 8 players and
+Old demos are kept forever unless you set `sv_mvdemo_maxage` to a number of days. Each time a recording starts,
+the server then deletes the files that are older than that (by modification time):
+
+- in `demos/mv` (`sv_mvdemo_dir`): `.dem` files with names of only letters, digits, `.`, `_` and `-`, and
+  `<name>.<8 hex digits>.part` files (an interrupted copy, see below), but only if they begin with a multiview
+  demo header; other demos you keep in the same folder stay;
+- in `demos/mv-recording` (`sv_mvdemo_partdir`): `<name>.<8 hex digits>.part` files (crash leftovers).
+
+It never deletes the file being recorded, folders, symbolic links or files with other names, does not look into
+subfolders, and deletes at most 1000 files per run (the rest the next time). `mvdemo_prune` does the same right
+away; the console reports how many files were deleted.
+
+Expect about 5 MB per file plus, per minute, 3.4 MB with 8 players and
 6.2 MB with 16 (measured in 5-minute bot deathmatches; about 12 MB with 32 and 23 MB with 64). zstd or gzip
 shrinks the files to about a third. `sv_mvdemo_maxsize` stops a single recording cleanly at a size you choose.
 
@@ -183,7 +198,8 @@ shrinks the files to about a third. `sv_mvdemo_maxsize` stops a single recording
 | `sv_mvdemo` | 0 | 1 = record every map: the recording starts at the end of map load, or once `sv_mvdemo_minplayers` humans are in. Setting it to 0 does not stop a running recording; use `mvdemo_stop` |
 | `sv_mvdemo_minplayers` | 1 | Human players (fully joined, bots not counted) needed before `sv_mvdemo 1` starts recording; 0 = start at map load |
 | `sv_mvdemo_dir` | `demos/mv` | Folder for finished demos, relative to the game folder; the one to serve |
-| `sv_mvdemo_partdir` | `demos/mv-recording` | Folder for recordings in progress; must not be `sv_mvdemo_dir` or inside it, must be on the same file system, never serve it |
+| `sv_mvdemo_partdir` | `demos/mv-recording` | Folder for recordings in progress; must not be `sv_mvdemo_dir` or inside it, never serve it. Best on the same file system as `sv_mvdemo_dir` (otherwise every finished demo is copied) |
+| `sv_mvdemo_maxage` | 0 | Delete demos and leftover `.part` files older than this many days when a recording starts or on `mvdemo_prune`; 0 = keep forever |
 | `sv_mvdemo_nameformat` | `%Y-%m-%d_%H-%M-%S` | strftime format of the date part of the file name (local time) |
 | `sv_mvdemo_keyframe_interval` | 5 | Seconds between seek points (keyframes), 1 to 60. Shorter = faster seeking, bigger files |
 | `sv_mvdemo_maxsize` | 1000 | Stop the recording cleanly when the file reaches this many MiB; 0 = no limit |
@@ -260,7 +276,9 @@ Copy it into that server's `data` folder.
 | `invalid sv_mvdemo_dir` / `invalid sv_mvdemo_partdir` | See the folder rules under the engine settings |
 | `sv_mvdemo_partdir ... must not be sv_mvdemo_dir ... or inside it` | Use separate folders, for example the defaults `demos/mv` and `demos/mv-recording` |
 | `could not open ... for writing` | The partdir is not writable by the server user, or the disk is full |
-| `could not rename ... the demo stays under the temporary name` | The finished file is still the `.part` file in the partdir. Usually the two folders are on different file systems (a second message says so; for example a separate disk or a symlink for `demos/mv`): put both on the same file system, then move the file by hand and rename it to `.dem`. No link is announced for it |
+| `... are on different file systems, copying the demo` | Not an error: `sv_mvdemo_partdir` and `sv_mvdemo_dir` are on different disks (or `demos/mv` is a symbolic link to one), so each finished demo is copied (under a temporary `.part` name next to the final name) instead of moved. Put both folders on the same file system to avoid the copy |
+| `could not copy ...` / `could not rename ... the demo stays under the temporary name` | The finished file is still the `.part` file in the partdir (the copy target is full or not writable, or the names `_r2` to `_r99` are all taken). Fix the cause, then move the file by hand and rename it to `.dem`. No link is announced for it |
+| `could not remove ... after copying it` | The demo was copied; delete the `.part` file in the partdir by hand |
 | `write failed, ... left unterminated` | The disk is full (or the file system failed). The file is still moved to `demos/mv` and plays up to where writing stopped; seeking needs a patched client that rebuilds the index |
 | `sv_mvdemo_dir/sv_mvdemo_nameformat too long for a 120 byte path` | Shorten `sv_mvdemo_dir` or `sv_mvdemo_nameformat` |
 | `reached sv_mvdemo_maxsize` | The recording stopped cleanly at the size limit; raise `sv_mvdemo_maxsize` or set 0 |

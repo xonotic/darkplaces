@@ -150,6 +150,10 @@ const char *FS_FileExists (const char *filename);
 qbool FS_SysFileExists (const char *filename);
 /// Rename a file in the filesystem only (absolute paths)
 qbool FS_SysRename (const char *from, const char *to);
+/// Modification time and "regular file, not a link/directory" of a file in the filesystem only (absolute path, a final symlink is not followed)
+qbool FS_SysFileInfo (const char *path, double *mtime, qbool *isregular);
+/// Delete a file in the filesystem only (absolute path)
+qbool FS_SysRemove (const char *path);
 
 unsigned char *FS_Deflate(const unsigned char *data, size_t size, size_t *deflated_size, int level, mempool_t *mempool);
 unsigned char *FS_Inflate(const unsigned char *data, size_t size, size_t *inflated_size, mempool_t *mempool);

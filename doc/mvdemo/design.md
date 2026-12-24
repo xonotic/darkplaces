@@ -220,12 +220,31 @@ and offset per keyframe) and the FOOTER. A file without a valid trailer
    not be the demo directory or inside it, so an HTTP server that serves
    `sv_mvdemo_dir` never exposes a live omniscient recording (see below).
 3. **Rename on close** (`MVD_FinishFile`) into `sv_mvdemo_dir` (`_r2` ... if
-   another server process took the name meanwhile). If that fails, for
-   example because the folders are on different file systems, the file keeps
-   its `.part` name, the console says why, and `mvdemo_command("lastfile")`
-   names the `.part` file.
-4. **Crash leftovers** stay as `.part` files in the partdir. Periodic flushes
-   end after a base record, so a cut file stops cleanly on stock engines.
+   another server process took the name meanwhile). If the folders are on
+   different file systems (the rename fails with `EXDEV`, for example because
+   `sv_mvdemo_dir` links to a web root on another disk), the file is copied
+   (`MVD_CopyFile`, size checked) to `<final name>.<hex>.part` next to the
+   final name and renamed there, so the served folder never shows a partial
+   `.dem`; then the original is removed. If that fails too, the file keeps
+   its `.part` name in the partdir, the console says why, and
+   `mvdemo_command("lastfile")` names the `.part` file.
+4. **Crash leftovers** stay as `.part` files in the partdir (or next to the
+   final name, for a copy that was interrupted). Periodic flushes end after a
+   base record, so a cut file stops cleanly on stock engines.
+5. **Pruning** (`MVD_Prune`, `MVD_PruneDir`). With `sv_mvdemo_maxage` > 0,
+   old files are deleted each time a recording starts (right after its file
+   was opened) and on the console command `mvdemo_prune`:
+   - in `sv_mvdemo_dir`: files named like demos (`[A-Za-z0-9._-]+.dem`) or
+     like recordings (`<name>.<8 hex digits>.part`) that begin with a
+     multiview header (`MVD_HasDemoHeader`), so other demos in a shared
+     folder are kept;
+   - in `sv_mvdemo_partdir`: files named like recordings (skipped if the
+     partdir lies inside the demo folder, which a start refuses anyway);
+   - only regular files (checked without following a final symbolic link or
+     reparse point, `FS_SysFileInfo`) whose modification time is more than
+     `sv_mvdemo_maxage` days before the current wall clock time; never the
+     file being recorded or reserved; at most 1000 files per run (the rest
+     goes next time). Subfolders are not entered.
 
 Ways a recording ends:
 
@@ -323,7 +342,7 @@ byte-identical. On top of it:
 | `sv_ents_csqc.c` | `EntityFrameCSQC_WriteFrame` takes the client from `sv.writeentitiestoclient_client` and keeps no frame history for pseudo clients | for real clients the client is the same and the history is kept exactly as before. |
 | `svvm_cmds.c` | tees in `sprint`, `centerprint`, `stuffcmd`, `lightstyle`, `WriteDest` and the `Write*` builtins; messages to R; `WritePicture` calls `WriteDest` once instead of three times; builtins #644 / #645; the extensions are listed | without a recording R's number is 0 and the tees return at once; the tee macros copy nothing when no slot was chosen. `centerprint` formats its string before the client checks (same result). |
 | `sv_phys.c` | `SV_Physics` resets `sv_mvdemo_tee` to 0 every frame | only if the progs declare the global; it is a value only the recorder reads. |
-| `fs.c`, `fs.h` | `FS_SysRename` (rename outside the packages, wide paths on Windows) | not called by anything else. |
+| `fs.c`, `fs.h` | `FS_SysRename` (rename outside the packages, wide paths on Windows); `FS_SysFileInfo` (modification time and "regular file", without following a final link) and `FS_SysRemove` for pruning | not called by anything else. |
 | `server.h`, `prvm_offsets.h` | new `client_t` and `server_t` fields, optional QC globals | fields are zero for real clients; undeclared globals are not touched. |
 | `cl_collision.c` | `CL_TracePoint`, `CL_TraceLine`, `CL_TraceBox` check `cl.playerentity >= 1` before reading `cl.scores` | playing a recorder file leaves `cl.playerentity` 0 (`00-format.md` 7.4); for live play and other demos it is >= 1 and nothing changes. |
 
@@ -405,6 +424,10 @@ bottom-up: helpers first, the frame and the builtins last):
    `MVD_ChunkWriteRecords`, `MVD_UnrelIntoDgram`).
 10. The end: `MVD_StopNow`, `MVD_WriteTrailer`, `MVD_FinishFile`,
     `SV_MVDemo_SpawnServerBegin`, `SV_MVDemo_Shutdown`.
+    Then the cleanup: `MVD_CopyFile` (the `EXDEV` branch of `MVD_FinishFile`),
+    `MVD_Prune`, `MVD_PruneDir`, `MVD_IsDemoName`, `MVD_IsPartName`,
+    `MVD_HasDemoHeader`, `SV_MVDemo_Prune_f`, and `FS_SysFileInfo` /
+    `FS_SysRemove` in `fs.c`.
 11. Names and downloads: `MVD_BuildPath`, `MVD_GetDirCvar`,
     `MVD_DirComponentsOk`, `MVD_CanStart`, `SV_MVDemo_DownloadRefused`.
 12. QC: `VM_SV_mvdemo_command`, `MVD_FindJoinFunction`, `MVD_CallJoin`, and
@@ -415,5 +438,5 @@ bottom-up: helpers first, the frame and the builtins last):
 Things worth checking: that every hook outside `sv_mvdemo.c` is guarded;
 that `MVD_SaveGlobals` / `MVD_RestoreGlobals` cover every global the tick
 changes; that no QC runs at the start; that the tick group order matches
-`00-format.md` 6.3; and that nothing under `sv_mvdemo_partdir` can be
-downloaded.
+`00-format.md` 6.3; that nothing under `sv_mvdemo_partdir` can be
+downloaded; and that pruning can only delete the recorder's own files.

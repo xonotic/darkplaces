@@ -89,6 +89,7 @@ static cvar_t sv_mvdemo_framedivisor = {CF_SERVER, "sv_mvdemo_framedivisor", "1"
 static cvar_t sv_mvdemo_omniscient = {CF_SERVER, "sv_mvdemo_omniscient", "-1", "1 = the multiview recorder ignores drawonlytoclient/nodrawtoclient/viewmodelforclient (sees every player's private entities); 0 = apply them with the recorder as viewer; -1 = auto: 1 only if the server progs define MVDemo_RecorderJoin and the global sv_mvdemo_recorder"};
 static cvar_t sv_mvdemo_minplayers = {CF_SERVER, "sv_mvdemo_minplayers", "1", "sv_mvdemo 1 waits until at least this many human players have joined before it starts recording (0 = start at map load)"};
 static cvar_t sv_mvdemo_partdir = {CF_SERVER, "sv_mvdemo_partdir", "demos/mv-recording", "directory (relative to the game directory) holding multiview demos while they are recorded (<name>.<hex>.part, moved to sv_mvdemo_dir when complete); must not be sv_mvdemo_dir or inside it, and must not be served by a web server"};
+static cvar_t sv_mvdemo_maxage = {CF_SERVER, "sv_mvdemo_maxage", "0", "delete multiview demos (sv_mvdemo_dir) and leftover .part files (sv_mvdemo_partdir) older than this many days when a recording starts or on mvdemo_prune (0 = keep forever)"};
 static cvar_t sv_mvdemo_maxsize = {CF_SERVER, "sv_mvdemo_maxsize", "1000", "stop a multiview demo cleanly when it reaches this many MiB (0 = unlimited)"};
 
 client_t *sv_mvdemo_client;
@@ -1583,6 +1584,117 @@ static qbool MVD_PathInDir(const char *path, const char *dir)
 	return !strncasecmp(path, dir, l) && (!path[l] || path[l] == '/');
 }
 
+// ^[A-Za-z0-9._-]+\.dem$ (case-insensitive extension)
+static qbool MVD_IsDemoName(const char *name)
+{
+	size_t l = strlen(name);
+	const char *p;
+	if (l < 5 || strcasecmp(name + l - 4, ".dem"))
+		return false;
+	for (p = name;*p;p++)
+		if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '_' || *p == '-'))
+			return false;
+	return true;
+}
+
+// <anything>.<8 hex digits>.part (the names MVD_Start gives recordings)
+static qbool MVD_IsPartName(const char *name)
+{
+	size_t l = strlen(name);
+	const char *p;
+	if (l < 15 || strcasecmp(name + l - 5, ".part") || name[l - 14] != '.')
+		return false;
+	for (p = name + l - 13;p < name + l - 5;p++)
+		if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')))
+			return false;
+	return true;
+}
+
+// true if the file (absolute path) starts like a multiview demo written by
+// MVD_WriteHeader: "-1\n", then a record whose payload is "MVD1" + MVD_HDR
+static qbool MVD_HasDemoHeader(const char *full)
+{
+	unsigned char buf[24];
+	qfile_t *f = FS_SysOpen(full, "rb", false);
+	fs_offset_t n;
+	if (!f)
+		return false;
+	n = FS_Read(f, buf, sizeof(buf));
+	FS_Close(f);
+	return n == (fs_offset_t)sizeof(buf) && !memcmp(buf, "-1\n", 3) && !memcmp(buf + 19, MVD_MAGIC, 4) && buf[23] == MVD_HDR;
+}
+
+#define MVD_PRUNE_MAX 1000
+
+// deletes the files of one directory (relative to the game directory) that
+// are older than cutoff; parts (sv_mvdemo_partdir) = <name>.<hex>.part, else
+// (sv_mvdemo_dir) ^[A-Za-z0-9._-]+\.dem$ and <name>.<hex>.part (crash
+// leftovers of older builds, interrupted copies) that start with a
+// multiview demo header (other demos in a shared folder are kept); only
+// regular files (no directories, symbolic links, reparse points) of the
+// real directory (never a pak), never the current recording
+static int MVD_PruneDir(const char *dir, qbool parts, double cutoff, int budget)
+{
+	char base[MAX_OSPATH + MAX_QPATH], full[MAX_OSPATH + MAX_QPATH * 2];
+	stringlist_t list;
+	const char *name, *cur1 = NULL, *cur2 = NULL;
+	double mtime;
+	qbool isregular, ispart;
+	int i, n = 0;
+
+	if (mvd.active || mvd.start_pending || mvd.file)
+	{
+		cur1 = strrchr(mvd.path, '/');
+		cur1 = cur1 ? cur1 + 1 : mvd.path;
+		cur2 = strrchr(mvd.partpath, '/');
+		cur2 = cur2 ? cur2 + 1 : mvd.partpath;
+	}
+	dpsnprintf(base, sizeof(base), "%s/%s/", fs_gamedir, dir);
+	stringlistinit(&list);
+	listdirectory(&list, base, "");
+	for (i = 0;i < list.numstrings && n < budget;i++)
+	{
+		name = list.strings[i];
+		if (strchr(name, '/') || strchr(name, '\\'))
+			continue;
+		ispart = MVD_IsPartName(name);
+		if (!ispart && (parts || !MVD_IsDemoName(name)))
+			continue;
+		if ((cur1 && cur1[0] && !strcasecmp(name, cur1)) || (cur2 && cur2[0] && !strcasecmp(name, cur2)))
+			continue;
+		if (strlen(base) + strlen(name) >= MAX_OSPATH || dpsnprintf(full, sizeof(full), "%s%s", base, name) < 0)
+			continue;
+		// written so that a NaN cutoff deletes nothing
+		if (!FS_SysFileInfo(full, &mtime, &isregular) || !isregular || !(mtime < cutoff))
+			continue;
+		if (!parts && !MVD_HasDemoHeader(full))
+			continue;
+		if (FS_SysRemove(full))
+			n++;
+	}
+	stringlistfreecontents(&list);
+	return n;
+}
+
+// sv_mvdemo_maxage: deletes old demos of sv_mvdemo_dir and old leftover
+// .part files of sv_mvdemo_partdir (at most MVD_PRUNE_MAX per run)
+static void MVD_Prune(void)
+{
+	char dir[MAX_QPATH], partdir[MAX_QPATH];
+	double cutoff;
+	int n = 0;
+
+	if (!(sv_mvdemo_maxage.value > 0))   // also NaN
+		return;
+	cutoff = (double)time(NULL) - sv_mvdemo_maxage.value * 86400.0;
+	if (MVD_GetDir(dir, sizeof(dir)))
+		n += MVD_PruneDir(dir, false, cutoff, MVD_PRUNE_MAX);
+	if (MVD_GetPartDir(partdir, sizeof(partdir)) && (!MVD_GetDir(dir, sizeof(dir)) || !MVD_PathInDir(partdir, dir)))
+		n += MVD_PruneDir(partdir, true, cutoff, MVD_PRUNE_MAX - n);
+	if (n)
+		Con_Printf("mvdemo: deleted %i file(s) older than %g day(s)%s\n", n, sv_mvdemo_maxage.value, n >= MVD_PRUNE_MAX ? " (limit reached, more next time)" : "");
+}
+
 // <dir>/<date>_<map>_<matchid>.dem, unique, at most MVD_PATH_BUDGET bytes
 static qbool MVD_BuildPath(const char *dir, const char *matchid, char *out, size_t outsize)
 {
@@ -1856,6 +1968,7 @@ static qbool MVD_StartNow(void)
 		return false;
 	}
 	dp_strlcpy(mvd.partdir, partdir, sizeof(mvd.partdir));
+	MVD_Prune();
 
 	if (sv_mvdemo_omniscient.integer < 0)
 		omniscient = MVD_FindJoinFunction(prog) != 0 && prog->globaloffsets.sv_mvdemo_recorder >= 0;
@@ -1971,6 +2084,42 @@ static void MVD_WriteTrailer(void)
 	MVD_EndBody(b);
 }
 
+// copies from into to (absolute paths, to is created or truncated) and
+// checks the size; false on failure (to is removed)
+static qbool MVD_CopyFile(const char *from, const char *to)
+{
+	static unsigned char buf[65536];
+	qfile_t *in, *out;
+	fs_offset_t n, total = 0, size;
+	qbool ok = true;
+
+	in = FS_SysOpen(from, "rb", false);
+	if (!in)
+		return false;
+	out = FS_SysOpen(to, "wb", false);
+	if (!out)
+	{
+		FS_Close(in);
+		return false;
+	}
+	size = FS_FileSize(in);
+	while ((n = FS_Read(in, buf, sizeof(buf))) > 0)
+	{
+		if (FS_Write(out, buf, (size_t)n) != n)
+		{
+			ok = false;
+			break;
+		}
+		total += n;
+	}
+	FS_Close(in);
+	if (FS_Close(out) != 0 || total != size)
+		ok = false;
+	if (!ok)
+		FS_SysRemove(to);
+	return ok;
+}
+
 // gives the closed file its final name (mvd.path, or <name>_rN.dem if another
 // server process took that name meanwhile); false = it keeps mvd.partpath
 // (then mvd_lastpath names the .part file, never the .dem: QC that
@@ -1978,7 +2127,8 @@ static void MVD_WriteTrailer(void)
 // recording is closed, the path returned by "stop" may not exist)
 static qbool MVD_FinishFile(void)
 {
-	char from[MAX_OSPATH + MAX_QPATH * 2 + 32], to[MAX_OSPATH + MAX_QPATH], base[MAX_QPATH];
+	char from[MAX_OSPATH + MAX_QPATH * 2 + 32], to[MAX_OSPATH + MAX_QPATH], tmp[MAX_OSPATH + MAX_QPATH + 32], base[MAX_QPATH];
+	const char *suffix;
 	size_t l;
 	int k, err = 0;
 
@@ -2002,11 +2152,35 @@ static qbool MVD_FinishFile(void)
 		if (FS_SysRename(from, to))
 			return true;
 		err = errno;
-		break;
+		if (err != EXDEV)
+			break;
+		// sv_mvdemo_partdir and sv_mvdemo_dir are on different file systems
+		// (e.g. sv_mvdemo_dir links to a web root on another disk): copy to
+		// <final name>.<hex>.part next to the final name (not a .dem, so not
+		// listed; a leftover is pruned like the crash leftovers), then
+		// rename that on the same file system
+		l = strlen(mvd.partpath);
+		suffix = l >= 14 ? mvd.partpath + l - 14 : ".part";   // ".<hex>.part"
+		dpsnprintf(tmp, sizeof(tmp), "%s%s", to, suffix);
+		Con_Printf("mvdemo: %s and %s are on different file systems, copying the demo\n", sv_mvdemo_partdir.string, sv_mvdemo_dir.string);
+		if (!MVD_CopyFile(from, tmp))
+		{
+			Con_Printf(CON_ERROR "mvdemo: could not copy %s to %s\n", mvd.partpath, tmp);
+			err = 0;
+			break;
+		}
+		errno = 0;
+		if (FS_SysFileExists(to) ? (errno = EEXIST) : !FS_SysRename(tmp, to))
+		{
+			err = errno;
+			FS_SysRemove(tmp);
+			break;
+		}
+		if (!FS_SysRemove(from))
+			Con_Printf(CON_WARN "mvdemo: could not remove %s after copying it\n", mvd.partpath);
+		return true;
 	}
-	Con_Printf(CON_ERROR "mvdemo: could not rename %s to %s.dem (%s), the demo stays under the temporary name\n", mvd.partpath, base, err ? strerror(err) : k >= 100 ? "all names taken" : "unknown error");
-	if (err == EXDEV)
-		Con_Printf(CON_ERROR "mvdemo: sv_mvdemo_partdir \"%s\" and sv_mvdemo_dir \"%s\" must be on the same file system\n", sv_mvdemo_partdir.string, sv_mvdemo_dir.string);
+	Con_Printf(CON_ERROR "mvdemo: could not rename %s to %s.dem (%s), the demo stays under the temporary name\n", mvd.partpath, base, err ? strerror(err) : "name taken or copy failed");
 	return false;
 }
 
@@ -2864,6 +3038,16 @@ static void SV_MVDemo_Status_f(cmd_state_t *cmd)
 	SV_UnlockThreadMutex();
 }
 
+static void SV_MVDemo_Prune_f(cmd_state_t *cmd)
+{
+	SV_LockThreadMutex();
+	if (!(sv_mvdemo_maxage.value > 0))   // also NaN
+		Con_Printf("mvdemo: sv_mvdemo_maxage is not positive, demos are kept forever\n");
+	else
+		MVD_Prune();
+	SV_UnlockThreadMutex();
+}
+
 void SV_MVDemo_Init(void)
 {
 	mvd_mempool = Mem_AllocPool("mvdemo", 0, NULL);
@@ -2876,7 +3060,9 @@ void SV_MVDemo_Init(void)
 	Cvar_RegisterVariable(&sv_mvdemo_minplayers);
 	Cvar_RegisterVariable(&sv_mvdemo_maxsize);
 	Cvar_RegisterVariable(&sv_mvdemo_partdir);
+	Cvar_RegisterVariable(&sv_mvdemo_maxage);
 	Cmd_AddCommand(CF_SERVER, "mvdemo_start", SV_MVDemo_Start_f, "start recording a multiview demo now (optional argument: match id used in the file name)");
 	Cmd_AddCommand(CF_SERVER, "mvdemo_stop", SV_MVDemo_Stop_f, "stop the multiview demo recording at the end of the current frame");
 	Cmd_AddCommand(CF_SERVER, "mvdemo_status", SV_MVDemo_Status_f, "print the state of the multiview demo recorder");
+	Cmd_AddCommand(CF_SERVER, "mvdemo_prune", SV_MVDemo_Prune_f, "delete multiview demos and leftover .part files older than sv_mvdemo_maxage days now (never the current recording)");
 }
