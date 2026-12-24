@@ -112,3 +112,11 @@ The demo ends as before (disconnect, or the next demo of the loop) when:
   a demo whose last record was a client to server record could loop forever.
 - A demo file without a newline after the cd track number (for example an
   empty file) no longer hangs the client.
+
+## Multiview demos
+
+A multiview demo (recorded by the server with `sv_mvdemo`, see
+`doc/mvdemo/HOWTO.md`) plays through the same controls. `cl_mvdemo.c` adds its
+keyframe index, so a seek starts at the keyframe before the target instead of
+the start of the file, and the point of view of every player
+(`cl_demo_pov`). The format and the design are in `doc/mvdemo/`.
