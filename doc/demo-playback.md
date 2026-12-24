@@ -42,7 +42,7 @@ and reset to 0 when the demo is closed:
 | `cl_demo_paused` | 1 while playback is paused (by `pausedemo` or by the end pause). |
 | `cl_demo_time` | Current time in seconds from the start of the demo. While a seek is pending or running, the target time, so a timeline jumps to the target at once. 0 while the demo is still loading. |
 | `cl_demo_length` | Length of the demo in seconds. 0 = unknown. |
-| `cl_demo_seeking` | 0 = no seek, 1 = seek requested, waiting for its first frame, or restarting the demo, 2 = fast-forwarding. |
+| `cl_demo_seeking` | 0 = no seek, 1 = seek requested, waiting for its first frame, restarting the demo or loading a keyframe (multiview demos), 2 = fast-forwarding. |
 | `cl_demo_seektarget` | Target time of the pending or running seek, seconds from the start of the demo; 0 when idle. |
 
 ## Speed and pause
@@ -179,3 +179,50 @@ The demo ends as before (disconnect, or the next demo of the loop) when:
   forever.
 - A demo file without a newline after the cd track number (for example an
   empty file) no longer hangs the client.
+
+## Multiview demos
+
+A multiview demo (recorded by the server with `sv_mvdemo`, see
+`doc/mvdemo/HOWTO.md`) plays through the same controls; `cl_mvdemo.c` adds
+what is specific to it (design in `doc/mvdemo/design.md`, file format in
+`doc/mvdemo/00-format.md`). It is recognised by the header record at the start
+of the file. Differences from the description above:
+
+- **Length.** Demo time 0 is the start time in the header. A file with a valid
+  trailer gets its length and its keyframe index from the trailer and is not
+  scanned, whatever `cl_demo_prescan` says. A file without one (cut off by a
+  crash or a full disk) is always scanned when it is opened, also with
+  `cl_demo_prescan 0`, because the scan also collects the keyframes; the
+  console reports where it was cut.
+- **Seeking.** A backward seek, or a forward seek further than
+  `cl_demo_seek_ffmax` seconds (0 = the demo's keyframe interval, at least 5),
+  loads the keyframe before the target instead of restarting the file, then
+  fast-forwards. The keyframe load runs in one frame, like the signon part of a
+  restart, with `cl_demo_seeking` 1. The seek ends once the server time
+  reached the target and the full player state of that moment was read, so the
+  watched player and the player list are right at once. A broken keyframe is
+  retried with the one before it, down to the start of the file.
+- **Map change.** A multiview file holds one map. If a file contains a map
+  change anyway (a second `svc_serverinfo` during linear playback), the
+  multiview state is reset and seeking is disabled instead of making the
+  length unknown (`demo_seek: this demo cannot be seeked`). The keyframes
+  repeat `svc_serverinfo`, but they are only read during a seek, where it does
+  not count as a map change.
+- **Points of view.** `cl_demo_pov` selects whose view is shown (reset to 0, the
+  free camera, by every `playdemo`), `demo_pov_next` / `demo_pov_prev` step
+  through the players, and `cl_demo_pov_auto`, `cl_demo_pov_follow` and the
+  read-only `cl_demo_multiview`, `cl_demo_pov_active`, `cl_demo_pov_serial`,
+  `cl_demo_mvslots`, `cl_demo_keyframes`, `cl_demo_mvstarttime`,
+  `cl_demo_mvmatchid` and `cl_demo_mvfile` are listed in
+  `doc/mvdemo/HOWTO.md` ("Watch a demo").
+- **`demo_info`.** The `MVINFO` line gets `active=... pov=... serial=...
+  synced=... slots=... keys=... matchid=...` (0 / empty for other demos), and
+  the following lines add the header, the keyframe index, the view, the owners
+  table size, the cost of the side records, keyframe seek statistics and one
+  line per player slot. `demo_info stats cl|base|<entnum>` prints a whole stats
+  array (`MVSTATS ...`), `demo_info owners` the owner table with what the
+  watched player gets (`MVOWNERS`, `MVOWN ...`), `demo_info index` the keyframe
+  index (`MVINDEX`, `MVKEY ...`). These are meant for tests.
+- **`demo_statehash`** also hashes the player slots (`slots=... pov=...`).
+- The end pause and the speed work as for any demo. The file's trailer is never
+  played: playback ends at the `svc_disconnect` before it.

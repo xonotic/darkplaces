@@ -3252,6 +3252,109 @@ fs_offset_t FS_Read (qfile_t* file, void* buffer, size_t buffersize)
 }
 
 
+// appends data behind the unread rest of the read buffer (file->buff_len);
+// the buffer then still starts at file->position - file->buff_len
+static void FS_FillBufferTail (qfile_t* file)
+{
+	fs_offset_t space = (fs_offset_t)sizeof (file->buff) - file->buff_len, count;
+	ztoolkit_t *ztk;
+	int error;
+
+	if (! (file->flags & QFILE_FLAG_DEFLATED))
+	{
+		count = file->real_length - file->position;
+		if (count > space)
+			count = space;
+		if (count <= 0)
+			return;
+		FILEDESC_SEEK (file->handle, file->offset + file->position, SEEK_SET);
+		count = FILEDESC_READ (file->handle, &file->buff[file->buff_len], count);
+		if (count > 0)
+		{
+			file->buff_len += count;
+			file->position += count;
+		}
+		return;
+	}
+
+	ztk = file->ztk;
+	while (space > 0 && file->position < file->real_length)
+	{
+		if (ztk->in_ind == ztk->in_len)
+		{
+			count = (fs_offset_t)(ztk->comp_length - ztk->in_position);
+			if (count > (fs_offset_t)sizeof (ztk->input))
+				count = (fs_offset_t)sizeof (ztk->input);
+			if (count <= 0)
+				return;
+			FILEDESC_SEEK (file->handle, file->offset + (fs_offset_t)ztk->in_position, SEEK_SET);
+			if (FILEDESC_READ (file->handle, ztk->input, count) != count)
+			{
+				Con_Printf ("FS_Peek: unexpected end of file\n");
+				return;
+			}
+			ztk->in_ind = 0;
+			ztk->in_len = count;
+			ztk->in_position += count;
+		}
+		ztk->zstream.next_in = &ztk->input[ztk->in_ind];
+		ztk->zstream.avail_in = (unsigned int)(ztk->in_len - ztk->in_ind);
+		ztk->zstream.next_out = &file->buff[file->buff_len];
+		ztk->zstream.avail_out = (unsigned int)space;
+		error = qz_inflate (&ztk->zstream, Z_SYNC_FLUSH);
+		if (error != Z_OK && error != Z_STREAM_END)
+		{
+			Con_Printf ("FS_Peek: Can't inflate file\n");
+			return;
+		}
+		ztk->in_ind = ztk->in_len - ztk->zstream.avail_in;
+		count = space - (fs_offset_t)ztk->zstream.avail_out;
+		file->buff_len += count;
+		file->position += count;
+		space -= count;
+		if (!count && error == Z_STREAM_END)
+			return;
+	}
+}
+
+
+/*
+====================
+FS_Peek
+
+Copies up to buffersize (at most 64) bytes from the current position without
+moving it. Unlike FS_Read + FS_Seek back it never restarts the decompression
+of a deflated file when the bytes cross the end of the read buffer.
+====================
+*/
+fs_offset_t FS_Peek (qfile_t* file, void* buffer, size_t buffersize)
+{
+	fs_offset_t avail, pos, got;
+
+	if (file->ungetc != EOF || (file->flags & QFILE_FLAG_DATA) || buffersize > 64)
+	{
+		pos = FS_Tell (file);
+		got = FS_Read (file, buffer, buffersize);
+		FS_Seek (file, pos, SEEK_SET);
+		return got;
+	}
+	avail = file->buff_len - file->buff_ind;
+	if (avail < (fs_offset_t)buffersize)
+	{
+		// keep the unread rest at the front and fill the buffer behind it
+		memmove (file->buff, &file->buff[file->buff_ind], avail);
+		file->buff_ind = 0;
+		file->buff_len = avail;
+		FS_FillBufferTail (file);
+		avail = file->buff_len;
+	}
+	if (avail > (fs_offset_t)buffersize)
+		avail = (fs_offset_t)buffersize;
+	memcpy (buffer, &file->buff[file->buff_ind], avail);
+	return avail;
+}
+
+
 /*
 ====================
 FS_Print

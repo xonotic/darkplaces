@@ -3,10 +3,12 @@
 A multiview demo is one file per match, recorded by the server, that holds
 every player's point of view. Played on a patched client, the viewer picks any
 player (or a free camera) and seeks freely. The byte layout is specified in
-`00-format.md`; how to run a recording server is in `HOWTO.md`. This document
-explains how the engine produces the files, and what the game code has to do.
-Playback of multiview demos comes with a separate change; until then a client
-plays the files as ordinary spectator demos.
+`00-format.md`; how to run a recording server and how to watch a demo is in
+`HOWTO.md`. This document explains how the engine produces the files (the
+recorder, first half) and how it plays them (the reader, second half), and what
+the game code has to do. Generic demo playback (speed, pause, seeking, the end
+pause), which multiview playback builds on, is described in
+`doc/demo-playback.md`.
 
 ## Goals and constraints
 
@@ -313,7 +315,251 @@ byte-identical. On top of it:
   of the owner-tagged data, filters notifications, waypoints and private
   stuffcmds for the watched player, and draws the player list and timeline.
 
-## Hooks in existing engine code, and why each is inert when not recording
+## Playback
+
+### Overview
+
+Multiview playback is a layer on top of the generic demo playback of
+`cl_demo_play.c` (`doc/demo-playback.md`), which does speed, pause, the length
+prescan, seeking by restart and fast-forward, and the end pause for every demo.
+`cl_mvdemo.c` adds what is specific to multiview files. The generic code and
+the demo reader call it at fixed points, and every call returns at once unless
+the open demo has a multiview header (`mvd.active`), so live play and ordinary
+demos are unchanged.
+
+The base stream is parsed exactly as for any demo: the client is "connected"
+as the recorder R, receives every entity, and the embedded csprogs runs
+(`csqc_usedemoprogs 1`). What changes is whose view is drawn: the reader keeps a
+state per slot from the side records and puts the watched player's view, stats
+and private messages in place of R's.
+
+### Opening a file
+
+`CL_MVDemo_Open`, called by `CL_Demo_Play_Open` before the prescan:
+
+1. Peek the first record. If it is an MVD HDR, `CL_MVDemo_ParseHDR` checks it
+   (`00-format.md` 5.1: major 1, `num_stats` at most 256, `maxclients` 1..255,
+   R above `maxclients` and below `MAX_EDICTS`, not truncated). Any minor
+   version is accepted. On a failure the console says why and the file plays as
+   an ordinary demo.
+2. `CL_MVDemo_ReadTrailer` validates the FOOTER and the IDX records
+   (`00-format.md` 5.8): magic and type, major 1, `idx_offset` in range, IDX
+   records contiguous with `first` counting up, 1..4000 entries each, the total
+   equal to `key_count`, entries strictly ascending in tick, time and offset and
+   pointing between the data start and `idx_offset`, and a spot check that the
+   first and the last entry point at a KEY part 0 with the same `key_id`, tick
+   and time. With a valid trailer the index and the length are known and the
+   file is not scanned, even with `cl_demo_prescan 1`. Playable data ends at
+   `idx_offset`.
+3. Without a valid trailer the file is always scanned (also with
+   `cl_demo_prescan 0`): `CL_MVDemo_PrescanRecord` sees every record of the
+   generic prescan, collects the keyframes and stops at a record over the size
+   limit, at an IDX or FOOTER record, or at a cut-off record
+   (`00-format.md` 8.3). A keyframe stays in the index only if its parts follow
+   each other without gaps up to the `LAST` part. A truncated file prints
+   `mvdemo: file truncated at ..., playable up to ...s`.
+4. Index entry 0 is always "restart from the first record after the HDR", so a
+   seek before the first keyframe has a place to start.
+5. `CL_MVDemo_OpenDone` publishes the read-only cvars (`cl_demo_multiview`,
+   `cl_demo_keyframes`, `cl_demo_mvstarttime`, `cl_demo_mvmatchid`,
+   `cl_demo_mvfile`).
+
+Demo time 0 is the HDR `start_time`, which equals the first `svc_time` of the
+file.
+
+### Reading side records
+
+`CL_ReadDemoMessage` (`cl_demo.c`) passes every bit-31 record to
+`CL_MVDemo_ReadSideRecord`:
+
+- records without the "MVD1" magic (per-client dumps) are skipped as before;
+- records over 65600 bytes are skipped with a developer message;
+- IDX and FOOTER (already read at open), unknown types (`00-format.md` 4) and
+  KEY records in linear playback are skipped by their length;
+- HDR (a second one is ignored, with a message if it differs), POV, ROSTER,
+  OWNERS and PRIV are parsed.
+
+Side records take no time, but they belong to the DGRAM before them. The paced
+reader therefore drains all side records that follow a base record before it
+stops for the frame (`CL_MVDemo_NextIsSideRecord`, which uses the new
+`FS_Peek` so that a deflated file inside a pk3 is not re-decompressed), so the
+view never lags the entities by a frame. Playback ends at the end of the data
+(`CL_MVDemo_PastEnd`), not at the trailer.
+
+Malformed side records never cause a `Host_Error` (`00-format.md` 8.5): a
+truncated entry ends the record, entries before it stay applied.
+
+- **ROSTER** (`CL_MVDemo_ParseROSTER`): connect, disconnect, name, colours,
+  team and flags per slot. A STATE entry of a FULL list with another generation
+  is a new occupant; slots missing from a FULL list are empty.
+- **POV** (`CL_MVDemo_ParsePOV`): the delta-coded samples. Each slot keeps its
+  last two samples for interpolation, its stats array (`CL_MVDemo_ReadStatsBlock`)
+  and its view entity. An entry is applied only when it was read completely; a
+  non-full entry for a `(slot, generation)` without state is ignored; a reserved
+  fieldbit ends the record. SNAP, or an origin jump of more than 256 units,
+  disables interpolation into that sample. The DAMAGE event of the watched
+  player is applied through `V_ApplyDamage` (`view.c`, split out of
+  `V_ParseDamage`), the same feedback a live client shows for `svc_damage`, but
+  not while seeking. A complete FULL POV chain of the same tick as the FULL
+  ROSTER makes the reader "synced".
+- **OWNERS** (`CL_MVDemo_ParseOWNERS`): the owner table for legacy entities. Only
+  the first record of a FULL chain clears the table.
+- **PRIV** (`CL_MVDemo_ParsePRIV`): see "Private messages on playback".
+
+### Point of view
+
+`cl_demo_pov` is a request: the entity number of the player to watch (slot + 1),
+0 for the free camera. Setting it (by the user, a binding or CSQC, possibly from
+inside `CSQC_UpdateView`) only marks the request. `CL_MVDemo_FrameBegin` applies
+it once per frame, at the start of `CL_Demo_Frame` and so before CSQC draws, so
+the watched player and `cl.stats` never change in the middle of a frame.
+`cl_demo_pov_active` publishes the POV actually applied and `cl_demo_pov_serial`
+counts changes, so CSQC can tell a switch from a value it set itself.
+
+When a POV is applied (`CL_MVDemo_SetPOV`, `CL_MVDemo_ApplyViewEntity`):
+
+- `cl.stats` indices below `MAX_VM_STAT` (220) come from the watched slot's POV
+  stats; higher indices stay those of the base stream. With the free camera
+  the recorder's own stats are used.
+- `cl.viewentity` follows the slot's view entity (its own entity, or the
+  `.clientcamera` the server set); `cl.playerentity` is the watched player (or
+  the camera if that is a player). `cl.realplayerentity` always stays R, so
+  `player_localnum` never names a player and the CSQC entity layout stays the
+  one the server wrote (`00-format.md` 7.3).
+- `CL_MVDemo_LerpPlayer` (called from `CL_LerpPlayer`) interpolates view angles,
+  punch angle and vector, velocity and origin between the slot's last two
+  samples and sets zoom, on-ground and in-water from the newest; CSQC's
+  `pmove_org` / `pmove_vel` get the interpolated origin and the newest velocity
+  (`CL_MVDemo_GetViewOrigin`, `csprogs.c`). With the free camera the view
+  angles are left to the camera code and punch, velocity and zoom are cleared.
+
+The base stream's own view messages must not undo this, so during multiview
+playback `cl_parse.c` ignores `svc_setangle`, passes `svc_setview` to
+`CL_MVDemo_OnSetview` (from the watched player's PRIV it changes that slot's
+view entity; from the base stream it only updates the free camera's player
+entity, and `cl.realplayerentity` stays R), parses
+the base `svc_clientdata` on top of the recorder's saved stats
+(`CL_MVDemo_BaseClientdataBegin` / `End`), and routes every `svc_updatestat`
+through `CL_MVDemo_RedirectStat` (base stream writes go to the recorder's
+stats, PRIV writes to that slot's stats; a PRIV write at index 220 or above is
+dropped).
+
+Choosing and keeping a player (`CL_MVDemo_ResolvePOV`):
+
+- A request for a slot that is not selectable yet is kept while the match
+  state is not known (right after opening or during a seek) and applied once it
+  is; otherwise the console says `cl_demo_pov: N is not an active player` and
+  the cvar goes back.
+- With `cl_demo_pov_auto 1`, once the slot state is known and the request is
+  still 0, the first active non-observer player is watched (once per file).
+- When the watched player leaves or the slot gets a new occupant (a new
+  generation), the view is never silently attached to the new occupant: with
+  `cl_demo_pov_follow 1` it moves to the next active player, otherwise to the
+  free camera.
+- `demo_pov_next` / `demo_pov_prev` step through the active players in slot
+  order with the free camera between the last and the first; observers are
+  skipped unless one is being watched.
+- `playdemo` resets `cl_demo_pov` to 0.
+
+### Owners filter
+
+`CL_MVDemo_EntityVisibility` applies the `00-format.md` 5.7 rules for the
+watched player P (P = 0 for the free camera) to each legacy entity, from
+`cl_main.c` (`CL_UpdateNetworkEntity`, `CL_UpdateViewEntities`,
+`CL_UpdateNetworkEntities`, `CL_RelinkNetworkEntities`):
+
+- hidden if its `nodrawtoclient` owner is P, or its `drawonlytoclient` owner is
+  someone else (so the free camera hides every private entity);
+- a viewmodel is hidden unless P owns it and the view is P's own first-person
+  view (not a chase, vehicle or spectator camera);
+- drawn as an exterior model (`RENDER_EXTERIORMODEL`) if its
+  `exteriormodelforclient` owner is P, or if it is tagged to P's entity while
+  the view is P's own (chat bubbles and buff models on the head);
+- the player entity P itself is never hidden.
+
+CSQC entities carry their recipient information in their own payload; the
+game code filters those (see "Game code side").
+
+### Private messages on playback
+
+Only the PRIV records of the watched slot and generation are parsed; the
+others are dropped. Channel 2 (lost) is only logged. The payload goes through
+`CL_ParseServerMessage` with `cl_parse_restricted` set:
+
+- only an allowlist of svcs is parsed (`CL_MVDemo_PrivAllowed`: nop, print,
+  centerprint, stufftext, sound, stopsound, temp entities, damage, updatestat,
+  updatestatubyte, setview, setangle, the particle and effect messages); the
+  first other svc ends the payload, so no connection, signon, precache or
+  entity message can come from a private stream;
+- a private `svc_stufftext` must pass `CL_MVDemo_PrivStuffAllowed`: every command
+  of the line (split at `;` and newlines outside quotes) must be `echo`,
+  `infobar`, `cl_particles_reloadeffects`, `defer clear`, `set` / `settemp` of a
+  temporary cvar (name starting with `_`, not `_cl_`, of letters, digits and
+  `_`, and not an engine or archived cvar), or `cl_cmd` / `qc_cmd_cl` (CSQC
+  commands; their `settemp` again only for temporaries); no `$` anywhere;
+- even then the engine never executes it: `CL_VM_Parse_StuffCmd` (`csprogs.c`)
+  hands it only to `CSQC_Parse_StuffCmd` and drops it if the CSQC does not
+  define that function or the text starts with `csqc`; the allowlist is the
+  only filter for a csprogs whose `CSQC_Parse_StuffCmd` runs `localcmd`;
+- private bytes are not written into a demo the viewer records at the same
+  time.
+
+### Seeking with keyframes
+
+The generic seek (`doc/demo-playback.md`) replays without pacing from where
+it is, or restarts the file for a backward seek. A multiview demo replaces the
+restart with a keyframe load:
+
+1. `CL_MVDemo_SeekToKey` picks the last index entry at or before the target
+   (`CL_MVDemo_FindKey`, binary search). A forward seek just fast-forwards when
+   the target is at most `cl_demo_seek_ffmax` seconds ahead (0 = the keyframe
+   interval, at least 5 s) or when no keyframe lies between the current
+   position and the target.
+2. Otherwise `CL_MVDemo_SeekRestart` resets the multiview state
+   (`CL_MVDemo_ResetMatch`: slots, owners, synced; the POV request stays) and
+   the generic restart seeks the file to the KEY record instead of the start.
+3. The KEY parts are parsed back to back in that frame, without the seek
+   budget, because they run the signon and the CSQC restart (with the kept
+   csprogs), which cannot be split (`CL_MVDemo_ParseKEYPart`). `cl_demo_seeking`
+   stays 1 meanwhile.
+4. After the `LAST` part the client must be signed on again. Then the reader
+   fast-forwards under `cl_demo_seekbudget` like any seek.
+5. The seek ends (`CL_MVDemo_SeekReady`) when the server time has reached the
+   target, the reader is synced (a FULL ROSTER and a complete FULL POV of the
+   same tick were read) and the next record is not a side record, so the slot
+   state of the target tick is complete. `CL_MVDemo_SeekFinish` then drops the
+   interpolation history, binds the watched slot to the occupant it has at the
+   target, applies the POV and bumps `cl_demo_pov_serial`.
+
+A broken keyframe aborts the load (`CL_Demo_SeekAbort`: a record interleaved
+inside the KEY, a bad or out-of-sequence part, the end of the file inside it,
+or no signon after `LAST`), and `CL_MVDemo_SeekRetry` tries the keyframe before
+it, down to the start of the file.
+
+A map change inside a multiview file (which the recorder never writes)
+resets the match state and disables seeking: `demo_seek: this demo cannot be
+seeked`.
+
+A keyframe seek typically took about 160 ms in the measurements (the
+keyframe load with its CSQC restart, then up to one keyframe interval of
+fast-forward).
+
+### Playback hooks in existing client code, and why each is inert for other demos
+
+| File | Change | Other demos and live play |
+|---|---|---|
+| `cl_demo.c` | `CL_ReadDemoMessage` hands bit-31 records to `CL_MVDemo_ReadSideRecord`, drains side records before a paced stop, stops at the end of the data and aborts a seek on the end of the file inside a KEY | every call returns at once without a multiview header; other bit-31 records are skipped as before |
+| `cl_demo_play.c`, `cl_demo_play.h` | open, close, prescan, seek, info and state hash call the `CL_MVDemo_*` functions; the playback state struct moved to the header so `cl_mvdemo.c` can read it; `cl_demo_seeking` 1 also covers a keyframe load | same paths and output when `mvd.active` is false (`demo_info` and `MVINFO` gain fields that are 0) |
+| `cl_main.c` | owners filter in the four entity passes; `CL_LerpPlayer` asks `CL_MVDemo_LerpPlayer` first | `CL_MVDemo_EntityVisibility` returns 0 and `CL_MVDemo_LerpPlayer` false without a multiview demo |
+| `cl_parse.c`, `cl_parse.h` | restricted parsing for PRIV (`cl_parse_restricted`); `svc_setangle`, `svc_setview`, `svc_clientdata` and `svc_updatestat` redirected during multiview playback | the flag is only set while a PRIV payload is parsed and reset on a parse error; the redirects check `CL_MVDemo_Active()` |
+| `csprogs.c` | `pmove_org` / `pmove_vel` from the watched player; private stufftext only to `CSQC_Parse_StuffCmd` | both only with a multiview demo or `cl_parse_restricted` |
+| `view.c`, `view.h` | `V_ApplyDamage` split out of `V_ParseDamage` | a refactor: `svc_damage` takes the same path |
+| `fs.c`, `fs.h` | `FS_Peek` (read up to 64 bytes without moving the position or restarting the decompression) | not used elsewhere |
+| `client.h`, `makefile.inc`, `darkplaces-sdl2-vs2019.vcxproj` | declarations and the new file | |
+
+All reader state is in `cl_mvdemo.c` (`mvd`); `cl_mvdemo.h` is its interface.
+
+## Recorder hooks in existing engine code, and why each is inert when not recording
 
 | File | Change | When not recording |
 |---|---|---|
@@ -364,6 +610,12 @@ measure.
 - `mvdemo_status` reports the size, the mean and maximum tick CPU time and the
   keyframe CPU time and size of the running recording; the stop message
   repeats the totals.
+- Client: side records cost little per frame (`demo_info` prints the mean and
+  maximum as `sidecost`). Fast-forward work is bounded by
+  `cl_demo_seekbudget` per frame (at least one record per frame); only the
+  keyframe load runs in one go, because the CSQC restart cannot be split. The
+  reader allocates the owner table (256 KiB), the slot states and the index
+  when a multiview demo is opened and frees them when it is closed.
 
 ## Safety
 
@@ -379,11 +631,16 @@ measure.
   `MVD_WriteRecord` refuses it, and buffers that overflow are dropped as a
   whole with a warning.
 - A live recording is never served (see "Downloads").
+- On playback, malformed side records never cause a `Host_Error`; svc bytes
+  from PRIV and KEY records go through the normal parser and its checks, PRIV
+  only through the restricted mode and the stufftext allowlist.
+- Private data reaches only the watched POV: PRIV of other slots is dropped,
+  and private entities of other players are hidden.
 
 ## How to review this
 
-Suggested reading order in `sv_mvdemo.c` (the file is ordered roughly
-bottom-up: helpers first, the frame and the builtins last):
+Suggested reading order. Recorder, in `sv_mvdemo.c` (the file is ordered
+roughly bottom-up: helpers first, the frame and the builtins last):
 
 1. `sv_mvdemo.h`: the whole interface to the rest of the engine.
 2. `SV_SendClientMessages` in `sv_send.c`: where the frame hooks sit
@@ -412,7 +669,39 @@ bottom-up: helpers first, the frame and the builtins last):
 13. The rest of the diff outside `sv_mvdemo.c` (the table above): each hunk
     should be either guarded or a refactor with identical output.
 
-Things worth checking: that every hook outside `sv_mvdemo.c` is guarded;
+Playback, in `cl_mvdemo.c` and its callers:
+
+14. `cl_mvdemo.h`: the interface; then the `CL_MVDemo_*` calls in
+    `cl_demo.c` (`CL_ReadDemoMessage`) and `cl_demo_play.c`.
+15. Opening: `CL_MVDemo_Open`, `CL_MVDemo_ParseHDR`, `CL_MVDemo_ReadTrailer`,
+    `CL_MVDemo_PrescanRecord`, `CL_MVDemo_OpenDone`.
+16. Side records: `CL_MVDemo_ReadSideRecord`, `CL_MVDemo_ParseROSTER`,
+    `CL_MVDemo_ParsePOV`, `CL_MVDemo_ReadStatsBlock`, `CL_MVDemo_ParseOWNERS`.
+17. Point of view: `CL_MVDemo_FrameBegin`, `CL_MVDemo_ResolvePOV`,
+    `CL_MVDemo_ApplyPOVRequest`, `CL_MVDemo_SetPOV`,
+    `CL_MVDemo_ApplyViewEntity`, `CL_MVDemo_LerpPlayer`,
+    `CL_MVDemo_RedirectStat`, `CL_MVDemo_BaseClientdataBegin` / `End`,
+    `CL_MVDemo_OnSetview`, `CL_Demo_POVStep`; the matching hunks in
+    `cl_parse.c`, `cl_main.c` (`CL_LerpPlayer`) and `csprogs.c`.
+18. Owners: `CL_MVDemo_EntityVisibility` and its four callers in `cl_main.c`.
+19. PRIV: `CL_MVDemo_ParsePRIV`, `CL_MVDemo_PrivAllowed`,
+    `CL_MVDemo_PrivStuffAllowed`, `cl_parse_restricted` in `cl_parse.c`, and the
+    stufftext check in `CL_VM_Parse_StuffCmd` (`csprogs.c`).
+20. Seek: `CL_MVDemo_SeekToKey`, `CL_MVDemo_FindKey`, `CL_MVDemo_SeekRestart`,
+    `CL_MVDemo_ParseKEYPart`, `CL_MVDemo_SeekRetry`, `CL_MVDemo_SeekReady`,
+    `CL_MVDemo_SeekFinish`, `CL_MVDemo_OnMapChange`, and their callers in
+    `cl_demo_play.c` (`CL_Demo_SeekPlan`, `CL_Demo_SeekStep`,
+    `CL_Demo_SeekRestart`, `CL_Demo_SeekAbort`).
+21. Cvars and diagnostics: `CL_MVDemo_UpdateCvars`, `CL_MVDemo_Info`,
+    `CL_MVDemo_InfoCommand`, `CL_MVDemo_StateHash`, `CL_MVDemo_Init`.
+
+Things worth checking on playback: that every `CL_MVDemo_*` call is a no-op
+without a multiview header; that no PRIV byte can reach the console or the
+connection; that a malformed record cannot cause an error or read out of
+bounds; and that a seek gives the same state as linear playback (tests compare
+`demo_statehash`).
+
+Things worth checking on the recorder: that every hook outside `sv_mvdemo.c` is guarded;
 that `MVD_SaveGlobals` / `MVD_RestoreGlobals` cover every global the tick
 changes; that no QC runs at the start; that the tick group order matches
 `00-format.md` 6.3; and that nothing under `sv_mvdemo_partdir` can be

@@ -1311,6 +1311,9 @@ static void CL_UpdateNetworkEntity(entity_t *e, int recursionlimit, qbool interp
 	// player model is only shown with chase_active on
 	if (e->state_current.number == cl.viewentity)
 		e->render.flags |= RENDER_EXTERIORMODEL;
+	// multiview demo: models the watched player sees only from outside
+	if (CL_MVDemo_EntityVisibility(e->state_current.number) == 2)
+		e->render.flags |= RENDER_EXTERIORMODEL;
 	// either fullbright or lit
 	if(!r_fullbright.integer)
 	{
@@ -1444,7 +1447,7 @@ void CL_UpdateViewEntities(void)
 		if (cl.entities_active[i])
 		{
 			entity_t *ent = cl.entities + i;
-			if ((ent->render.flags & RENDER_VIEWMODEL) || ent->state_current.tagentity)
+			if (((ent->render.flags & RENDER_VIEWMODEL) || ent->state_current.tagentity) && CL_MVDemo_EntityVisibility(i) != 1)
 				CL_UpdateNetworkEntity(ent, 32, true);
 		}
 	}
@@ -1497,6 +1500,9 @@ static void CL_UpdateNetworkEntities(void)
 			ent = cl.entities + i;
 			if (ent->state_current.active)
 			{
+				// multiview demo: private to another player than the watched one
+				if (CL_MVDemo_EntityVisibility(i) == 1)
+					continue;
 				CL_UpdateNetworkEntity(ent, 32, true);
 				// view models should never create light/trails
 				if (!(ent->render.flags & RENDER_VIEWMODEL))
@@ -1785,7 +1791,11 @@ static void CL_RelinkNetworkEntities(void)
 		{
 			ent = cl.entities + i;
 			if (ent->state_current.active)
-				CL_LinkNetworkEntity(ent);
+			{
+				// multiview demo: private to another player than the watched one
+				if (CL_MVDemo_EntityVisibility(i) != 1)
+					CL_LinkNetworkEntity(ent);
+			}
 			else
 				cl.entities_active[i] = false;
 		}
@@ -2000,6 +2010,10 @@ static void CL_RelinkQWNails(void)
 static void CL_LerpPlayer(float frac)
 {
 	int i;
+
+	// multiview demo: the view comes from the watched player
+	if (CL_MVDemo_LerpPlayer())
+		return;
 
 	cl.viewzoom = cl.mviewzoom[1] + frac * (cl.mviewzoom[0] - cl.mviewzoom[1]);
 	for (i = 0;i < 3;i++)

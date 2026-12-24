@@ -8,6 +8,7 @@ struct cmd_state_s;
 void V_Init (void);
 void V_UpdateBlends (void);
 void V_ParseDamage (void);
+void V_ApplyDamage (int armor, int blood, const vec3_t from);
 void V_DriftPitch(void);
 void V_FadeViewFlashs(void);
 void V_CalcViewBlend(void);

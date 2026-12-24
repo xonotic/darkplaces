@@ -188,6 +188,7 @@ Handles playback of demos
 void CL_ReadDemoMessage(void)
 {
 	int i;
+	qbool td_counted = false, td_drain = false;
 	float f;
 	int len;
 	fs_offset_t recstart;
@@ -195,7 +196,7 @@ void CL_ReadDemoMessage(void)
 	if (!cls.demoplayback)
 		return;
 
-	// demo_seek: may restart the demo or start a fast-forward
+	// demo_seek: may restart the demo (multiview: load a keyframe) or start a fast-forward
 	CL_Demo_SeekPlan();
 
 	// LadyHavoc: pausedemo (a running seek still reads)
@@ -217,8 +218,20 @@ void CL_ReadDemoMessage(void)
 				if (CL_Demo_SeekStep())
 					return;
 			}
+			else if (cls.timedemo && td_drain)
+			{
+				// multiview: after this frame's datagram only its side records
+				if (!CL_MVDemo_NextIsSideRecord())
+					return;
+			}
+			else if (cls.timedemo && td_counted)
+			{
+				// multiview side records read in the same frame as their
+				// datagram: not a frame of their own
+			}
 			else if (cls.timedemo)
 			{
+				td_counted = true;
 				cls.td_frames++;
 				cls.td_onesecondframes++;
 				// if this is the first official frame we can now grab the real
@@ -254,8 +267,11 @@ void CL_ReadDemoMessage(void)
 			}
 			else if (cl.time < cl.mtime[0])
 			{
-				// don't need another message yet
-				return;
+				// don't need another message yet; but a multiview demo
+				// stores the side records of a tick after its datagram,
+				// so read those first (they take no time)
+				if (!(CL_MVDemo_Active() && CL_MVDemo_NextIsSideRecord()))
+					return;
 			}
 		}
 
@@ -280,6 +296,14 @@ void CL_ReadDemoMessage(void)
 
 		// get the next message
 		recstart = FS_Tell(cls.demofile);
+		if (CL_MVDemo_PastEnd(recstart))
+		{
+			// multiview: truncated tail, or the trailer index was reached
+			if (CL_Demo_End(recstart))
+				return;
+			CL_Disconnect();
+			return;
+		}
 		if (FS_Read(cls.demofile, &len, 4) != 4)
 		{
 			// end of file; without this check cl_message.cursize kept its old
@@ -292,9 +316,24 @@ void CL_ReadDemoMessage(void)
 		cl_message.cursize = LittleLong(len);
 		if(cl_message.cursize & DEMOMSG_CLIENT_TO_SERVER) // This is a client->server message! Ignore for now!
 		{
+			if (CL_MVDemo_Active())
+			{
+				// multiview side record (or a foreign one, skipped)
+				if (!CL_MVDemo_ReadSideRecord(cl_message.cursize & (~DEMOMSG_CLIENT_TO_SERVER), recstart))
+					return;
+				if (!cls.demoplayback || CL_Demo_SeekWaiting())
+					return;
+				continue;
+			}
 			// skip over demo packet
 			FS_Seek(cls.demofile, 12 + (cl_message.cursize & (~DEMOMSG_CLIENT_TO_SERVER)), SEEK_CUR);
 			continue;
+		}
+		if (CL_MVDemo_SeekInKey())
+		{
+			// 00-format.md section 5.5: nothing is interleaved inside a keyframe
+			CL_Demo_SeekAbort("unexpected base record inside KEY");
+			return;
 		}
 		if (cl_message.cursize > cl_message.maxsize)
 		{
@@ -302,11 +341,20 @@ void CL_ReadDemoMessage(void)
 			cl_message.cursize = 0;
 			return;
 		}
-		VectorCopy(cl.mviewangles[0], cl.mviewangles[1]);
-		for (i = 0;i < 3;i++)
+		if (CL_MVDemo_Active())
 		{
-			FS_Read(cls.demofile, &f, 4);
-			cl.mviewangles[0][i] = LittleFloat(f);
+			// the record angles of a multiview demo are the recorder's,
+			// the view angles come from the watched player
+			FS_Seek(cls.demofile, 12, SEEK_CUR);
+		}
+		else
+		{
+			VectorCopy(cl.mviewangles[0], cl.mviewangles[1]);
+			for (i = 0;i < 3;i++)
+			{
+				FS_Read(cls.demofile, &f, 4);
+				cl.mviewangles[0][i] = LittleFloat(f);
+			}
 		}
 
 		if (FS_Read(cls.demofile, cl_message.data, cl_message.cursize) == cl_message.cursize)
@@ -324,9 +372,21 @@ void CL_ReadDemoMessage(void)
 			// svc_disconnect turned into the end-of-demo pause
 			if (CL_Demo_AtEnd())
 				return;
+			// multiview: a keyframe load was planned (seek abort)
+			if (CL_Demo_SeekWaiting())
+				return;
 
 			if (cls.timedemo)
+			{
+				// multiview: the side records of this tick (view, stats)
+				// belong to the frame that renders its datagram
+				if (CL_MVDemo_Active() && CL_MVDemo_NextIsSideRecord())
+				{
+					td_drain = true;
+					continue;
+				}
 				return;
+			}
 		}
 		else
 		{

@@ -246,7 +246,7 @@ void CSQC_UpdateNetworkTimes(double newtime, double oldtime)
 //[515]: set globals before calling R_UpdateView, WEIRD CRAP
 static void CSQC_SetGlobals (double frametime)
 {
-	vec3_t pmove_org;
+	vec3_t pmove_org, pmove_vel;
 	prvm_prog_t *prog = CLVM_prog;
 
 	PRVM_clientglobalfloat(time) = cl.time;
@@ -264,9 +264,14 @@ static void CSQC_SetGlobals (double frametime)
 	// LadyHavoc: Spike says not to do this, but without pmove_org the
 	// CSQC is useless as it can't alter the view origin without
 	// completely replacing it
-	Matrix4x4_OriginFromMatrix(&cl.entities[cl.viewentity].render.matrix, pmove_org);
+	// (multiview demo: the watched player's interpolated origin and velocity)
+	if (!CL_MVDemo_GetViewOrigin(pmove_org, pmove_vel))
+	{
+		Matrix4x4_OriginFromMatrix(&cl.entities[cl.viewentity].render.matrix, pmove_org);
+		VectorCopy(cl.movement_velocity, pmove_vel);
+	}
 	VectorCopy(pmove_org, PRVM_clientglobalvector(pmove_org));
-	VectorCopy(cl.movement_velocity, PRVM_clientglobalvector(pmove_vel));
+	VectorCopy(pmove_vel, PRVM_clientglobalvector(pmove_vel));
 	PRVM_clientglobalfloat(pmove_onground) = cl.onground;
 	PRVM_clientglobalfloat(pmove_inwater) = cl.inwater;
 
@@ -605,6 +610,17 @@ void CL_VM_Parse_StuffCmd(const char *msg, size_t msg_len)
 {
 	prvm_prog_t *prog = CLVM_prog;
 	int restorevm_tempstringsbuf_cursize;
+
+	// multiview demo PRIV (private bytes of the watched player): never
+	// executed by the engine; csqc_* would rewrite the progs crc/size
+	if (cl_parse_restricted)
+	{
+		if (!strncmp(msg, "csqc", 4) || !prog->loaded || !PRVM_clientfunction(CSQC_Parse_StuffCmd))
+		{
+			Con_DPrintf("mvdemo: private stufftext dropped\n");
+			return;
+		}
+	}
 
 	if(msg[0] == 'c')
 	if(msg[1] == 's')

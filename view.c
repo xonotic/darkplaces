@@ -262,15 +262,28 @@ void V_ParseDamage (void)
 {
 	int armor, blood;
 	vec3_t from;
-	//vec3_t forward, right;
-	vec3_t localfrom;
-	entity_t *ent;
-	//float side;
-	float count;
 
 	armor = MSG_ReadByte(&cl_message);
 	blood = MSG_ReadByte(&cl_message);
 	MSG_ReadVector(&cl_message, from, cls.protocol);
+	V_ApplyDamage(armor, blood, from);
+}
+
+/*
+===============
+V_ApplyDamage
+
+damage feedback of the viewed player (svc_damage, or the multiview demo
+POV damage event)
+===============
+*/
+void V_ApplyDamage (int armor, int blood, const vec3_t dmg_from)
+{
+	vec3_t from, localfrom;
+	entity_t *ent;
+	float count;
+
+	VectorCopy(dmg_from, from);
 
 	// Send the Dmg Globals to CSQC
 	CL_VM_UpdateDmgGlobals(blood, armor, from);

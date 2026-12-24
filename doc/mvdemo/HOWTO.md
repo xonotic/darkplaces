@@ -1,8 +1,9 @@
 # How to run a server that records multiview demos
 
-A multiview demo is one `.dem` file per match that holds every player's view. The server records it and you host
-the file. Playback of multiview demos comes with a separate change; until then any client plays the file as an
-ordinary spectator demo (`playdemo`). How the recorder works is in `design.md`, the file format in `00-format.md`.
+A multiview demo is one `.dem` file per match that holds every player's view. The server records it, you host
+the file, and viewers watch it with the patched client, switching between players and seeking freely (section 6).
+A stock client plays the file as an ordinary spectator demo. How recorder and playback work is in `design.md`, the
+file format in `00-format.md`, the generic demo playback controls in `../demo-playback.md`.
 
 Paths below assume a checkout of the Xonotic git repository (https://gitlab.com/xonotic/xonotic) in `$XON`,
 with the engine (`darkplaces`) and the game code (`data/xonotic-data.pk3dir`) on branches that have multiview
@@ -174,7 +175,92 @@ Old demos are kept until you delete them. Expect about 5 MB per file plus, per m
 6.2 MB with 16 (measured in 5-minute bot deathmatches; about 12 MB with 32 and 23 MB with 64). zstd or gzip
 shrinks the files to about a third. `sv_mvdemo_maxsize` stops a single recording cleanly at a size you choose.
 
-## 6. Settings
+## 6. Watch a demo
+
+Viewers need the patched client (`darkplaces-sdl` from step 1). Set up a client folder once:
+
+```bash
+mkdir -p ~/mvclient/data/demos
+```
+
+Put the demo in `~/mvclient/data/demos/` and play it (here as `match.dem`):
+
+```bash
+$XON/darkplaces/darkplaces-sdl -xonotic -basedir $XON -userdir ~/mvclient +playdemo demos/match.dem
+```
+
+or, from the console of a running client, `playdemo demos/match.dem`. The demo runs with the client code embedded
+in it, so the viewer does not need the server's game code. A file that was cut off (crash, full disk) plays too;
+it is scanned for its seek points when it is opened, which takes a moment for a large file.
+
+### Keys (Xonotic game code with multiview playback)
+
+| Key | Action |
+|---|---|
+| Left click / right click | Next / previous player |
+| Down / Up, mouse wheel | Next / previous player (the wheel scrolls the player list when it is shown) |
+| TAB | Scoreboard; click a player to watch them |
+| F | Free camera (move with your movement keys); again to go back |
+| Space, Pause | Pause or resume |
+| Left / Right | Skip back / forward (`cl_demo_skipstep`, 10 seconds) |
+| `=` / `-` (or keypad `+` / `-`) | Faster / slower; Backspace = normal speed |
+| H | Hide or show the timeline (and with it the legend and key hints) |
+| L | Hide or show the legend alone (game code with timeline events) |
+
+Clicking on the timeline seeks there. The game code's own settings and commands are described with the game
+code.
+
+### Engine commands and settings
+
+Generic playback controls work for any demo (details in `../demo-playback.md`):
+
+| Command | What it does |
+|---|---|
+| `demo_seek <time>` | Go to a time: seconds, `m:ss` or `h:mm:ss` from the start; `+t` / `-t` relative |
+| `demo_skip [seconds]` | Skip forward (negative: back) by the given seconds or `cl_demo_skipstep` |
+| `pausedemo` | Pause or resume |
+| `demo_speedup`, `demo_speeddown` | Next speed on 0.125, 0.25, 0.5, 1, 2, 4, 8, 16 |
+| `demo_info` | Playback state; for a multiview demo also the header, the keyframe index, the watched player, seek statistics and every player slot |
+| `demo_pov_next`, `demo_pov_prev` | Watch the next / previous player, in slot order, with the free camera between the last and the first; observers are skipped unless you are watching one |
+
+| Setting | Default | Saved | Meaning |
+|---|---|---|---|
+| `cl_demo_pov` | 0 | no | Entity number (slot + 1) of the player to watch; 0 = free camera. Applied at the next frame. A player who is not active is refused with a message. Reset to 0 by `playdemo` |
+| `cl_demo_pov_auto` | 1 | yes | When the demo starts with the free camera, watch the first active player as soon as the players are known |
+| `cl_demo_pov_follow` | 1 | no | When the watched player leaves (or someone else takes the slot): 1 = watch the next player, 0 = free camera |
+| `cl_demo_seek_ffmax` | 0 | yes | Seeks forward by at most this many seconds fast-forward instead of loading a keyframe; 0 = the keyframe interval of the demo, at least 5 |
+| `cl_demo_seekbudget` | 0.02 | yes | Seconds of fast-forward work per frame (generic) |
+| `cl_demo_speed` | 1 | no | Playback speed (generic) |
+| `cl_demo_endpause` | 1 | yes | Pause on the last frame instead of leaving (generic) |
+
+Read-only settings, for the game code and scripts (empty or 0 when no multiview demo is playing):
+
+| Setting | Meaning |
+|---|---|
+| `cl_demo_multiview` | 1 while a multiview demo is playing |
+| `cl_demo_pov_active` | Entity number of the player actually watched this frame, 0 = free camera |
+| `cl_demo_pov_serial` | Counts every change of the watched player |
+| `cl_demo_mvslots` | The selectable players as `entnum:generation:flags`, ascending; flags 1 = bot, 2 = observer |
+| `cl_demo_keyframes` | The seek points, in seconds from the start, separated by spaces |
+| `cl_demo_mvstarttime` | Server time at demo time 0 |
+| `cl_demo_mvmatchid` | The match id from the file header |
+| `cl_demo_mvfile` | The path of the demo being played |
+| `cl_demo_time`, `cl_demo_length`, `cl_demo_paused`, `cl_demo_seeking`, `cl_demo_seektarget` | Generic playback state (`../demo-playback.md`); `cl_demo_seeking` is 1 while a keyframe is loaded |
+
+### What you see
+
+- The watched player's view, HUD, crosshair, weapon and damage flashes, and what that player was told privately
+  (prints, centerprints, team chat if the server recorded it). Private messages of other players are not shown.
+- Entities only that player saw (their weapon model, effects meant for them) are shown only while watching them.
+  The free camera shows none of the players' private entities.
+- When the watched player leaves, the view moves to the next player (`cl_demo_pov_follow`).
+- A seek back or far ahead loads the seek point before the target and plays forward from there; it typically takes
+  a fraction of a second.
+
+A stock client can also open the file, but only as an ordinary spectator demo (no player selection, see
+`00-format.md` 7.4 for its known defects).
+
+## 7. Settings
 
 ### Engine
 
@@ -208,7 +294,7 @@ treats such names as aliases of other files). A refused start is reported in the
 
 Game code with timeline events adds the `sv_mvdemo_event_*` settings (see "Timeline events").
 
-## 7. Timeline events (game code)
+## 8. Timeline events (game code)
 
 Game code with timeline support marks kills, deaths, joins and the match start in the demo. The server config can
 add more; capture the flag, key hunt and most other objective modes come with some already (see
@@ -238,7 +324,7 @@ add events that are not in the scoreboard with `MVDemo_Event("name", player)` an
 `sv_mvdemo_event_name` setting. Events are written as they happen, so a recording that is stopped early or cut off
 still has them.
 
-## 8. Running it on another machine
+## 9. Running it on another machine
 
 The server there needs Xonotic data that matches this source version, the `darkplaces-dedicated` binary and the
 game code. Pack the game code into one file:
@@ -249,7 +335,7 @@ cd $XON/data/xonotic-data.pk3dir && zip ~/zzz-multiview.pk3 *.dat *.cfg
 
 Copy it into that server's `data` folder.
 
-## 9. If it does not work
+## 10. If it does not work
 
 | Problem | Check |
 |---|---|
@@ -269,4 +355,7 @@ Copy it into that server's `data` folder.
 | The recording shows no weapons, HUD or private effects of the players | The game code does not support the recorder (`mvdemo_status` shows `omniscient 0`) |
 | No link in chat | `sv_mvdemo_url` is empty, `sv_mvdemo_announce` is 0, the file could not be moved (see above), or the URL or file name contains characters other than letters, digits and `_.~:/?=&%-` (the server console says so) |
 | Setting `sv_mvdemo 0` does not stop it | It only affects the next map; use `mvdemo_stop` |
+| `playdemo` shows the demo, but no player can be selected | The client is a stock engine, or the console printed why the multiview header was refused (`multiview demo version ... is not supported`, `header ... invalid`); the file then plays as an ordinary demo |
+| `demo_seek: this demo cannot be seeked` | The file contains a map change (this recorder never writes one); play it linearly |
+| `cl_demo_pov: N is not an active player` | Nobody is in that slot at this time; see `cl_demo_mvslots` or use `demo_pov_next` |
 | A player gets `Download rejected: ...` when downloading a demo in game | In-game downloads of recordings in progress are refused on purpose; serve finished demos over HTTPS |
