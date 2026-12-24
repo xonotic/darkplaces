@@ -1385,6 +1385,7 @@ void CL_UpdateMoveVars(void);
 void CL_Locs_Reload_f(cmd_state_t *cmd);
 
 #include "cl_demo_play.h"
+#include "cl_mvdemo.h"
 
 #endif
 

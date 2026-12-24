@@ -23,7 +23,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // that gives the demo a length, seeking (a backward seek restarts the demo
 // and fast-forwards without sounds or effects) and the end-of-demo pause.
 // See doc/demo-playback.md. Every hook is inert unless cls.demoplayback is
-// set, so live play is unaffected.
+// set, so live play is unaffected. Multiview demos (cl_mvdemo.c) add to it
+// through the CL_MVDemo_ calls, which do nothing for other demos.
 
 #include "quakedef.h"
 #include "cl_demo_play.h"
@@ -52,71 +53,16 @@ static cvar_t cl_demo_info_interval = {CF_CLIENT, "cl_demo_info_interval", "0", 
 static cvar_t cl_demo_paused = {CF_CLIENT | CF_READONLY, "cl_demo_paused", "0", "1 while demo playback is paused (read-only mirror of pausedemo state)"};
 static cvar_t cl_demo_time = {CF_CLIENT | CF_READONLY, "cl_demo_time", "0", "current demo time in seconds from the start of the demo (read-only)"};
 static cvar_t cl_demo_length = {CF_CLIENT | CF_READONLY, "cl_demo_length", "0", "length of the playing demo in seconds, 0 = unknown (read-only)"};
-static cvar_t cl_demo_seeking = {CF_CLIENT | CF_READONLY, "cl_demo_seeking", "0", "0 = no demo seek, 1 = seek pending or restarting the demo, 2 = fast-forwarding (read-only)"};
+static cvar_t cl_demo_seeking = {CF_CLIENT | CF_READONLY, "cl_demo_seeking", "0", "0 = no demo seek, 1 = seek pending, restarting the demo or loading a keyframe, 2 = fast-forwarding (read-only)"};
 static cvar_t cl_demo_seektarget = {CF_CLIENT | CF_READONLY, "cl_demo_seektarget", "0", "target time of the pending or running demo seek, seconds from the start of the demo; 0 when idle (read-only)"};
 
-typedef enum demo_seekstate_e
-{
-	DEMOSEEK_NONE,              // linear playback
-	DEMOSEEK_PENDING,           // a restart starts next frame ("seeking" is drawn first)
-	DEMOSEEK_FF                 // unpaced fast-forward to the target
-} demo_seekstate_t;
-
-typedef struct cl_demoplay_s
-{
-	mempool_t *pool;
-
-	// ---- per file: set by CL_Demo_Play_Open, cleared by CL_Demo_Play_Close ----
-	qbool open;                 // a demo file is attached
-	float start_time, end_time; // absolute svc times
-	qbool start_known;          // start_time is valid
-	qbool times_valid;          // start/end known and monotonic: cl_demo_length is meaningful
-	fs_offset_t data_start;     // file offset just after the cd-track line (= first record); a restart seeks here
-	fs_offset_t file_size;
-	fs_offset_t file_end;       // end of the records the prescan accepted (informational)
-	unsigned char *csprogs;     // copy of the embedded csprogs, re-armed for every restart
-	fs_offset_t csprogs_size;
-
-	// ---- seek ----
-	demo_seekstate_t seekstate;
-	qbool seen_serverinfo;      // the first svc_serverinfo of linear playback was parsed
-	qbool seek_pending;         // demo_seek was accepted, CL_Demo_SeekPlan has not taken it yet
-	qbool seek_pending_abs;     // seek_pending_value is an absolute svc time (demo without valid times)
-	double seek_pending_value;  // demo-relative target (or absolute, see above)
-	double seek_target;         // absolute svc time of the running seek
-	int pending_frames;
-	double slice_start;         // Sys_DirtyTime at the start of this frame's seek work
-	double seek_begin;          // Sys_DirtyTime when the running seek started (statistics)
-	double restart_begin;       // Sys_DirtyTime when the restart started
-	int seek_count, restart_count, aborts;
-	double restart_ms_last, restart_ms_max, restart_ms_sum;
-	qbool slice_restart;        // this frame's seek work included a restart
-	int ff_slices;              // fast-forward frames without a restart
-	double ff_slice_ms_max, ff_slice_ms_sum;
-	double max_record_ms;       // slowest single record read during fast-forward
-	double last_step;           // Sys_DirtyTime of the previous CL_Demo_SeekStep
-
-	// ---- end of demo ----
-	qbool at_end;               // end-of-demo pause is active
-	qbool autopaused_at_end;    // the pause was set by CL_Demo_End, not by the user
-
-	// ---- sound ----
-	qbool sound_paused;         // last value passed to S_PauseGameSounds
-
-	// ---- cvar mirror cache (Cvar_SetQuick only on change) ----
-	int cv_paused, cv_seeking;
-	char cv_time[32], cv_seektarget[32];
-	double info_next;           // next cl_demo_info_interval print, host.realtime
-} cl_demoplay_t;
-
-static cl_demoplay_t demoplay;
+cl_demoplay_t demoplay;
 
 // ladder used by demo_speedup / demo_speeddown
 static const float cl_demo_speed_ladder[] = {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f};
 #define CL_DEMO_SPEED_MIN 0.01f
 #define CL_DEMO_SPEED_MAX 64.0f
 
-static void CL_Demo_UpdateCvars(void);
 static void CL_Demo_SeekFinish(void);
 
 /*
@@ -232,10 +178,7 @@ Prescan
 ==============================================================================
 */
 
-/// reads the header of the record at pos and up to bufsize payload bytes
-/// after the 16 byte header into buf. Returns the payload length (bit 31
-/// stripped), or -1 on a short read. *side gets bit 31 (client to server).
-static int CL_Demo_PeekRecord(qfile_t *f, fs_offset_t pos, qbool *side, unsigned char *buf, int bufsize, int *got)
+int CL_Demo_PeekRecord(qfile_t *f, fs_offset_t pos, qbool *side, unsigned char *buf, int bufsize, int *got)
 {
 	unsigned char head[4];
 	unsigned int raw;
@@ -297,11 +240,14 @@ static void CL_Demo_Prescan(qfile_t *f)
 				last = t;
 			}
 		}
+		// multiview: keyframe index; stops at the trailer
+		if (!CL_MVDemo_PrescanRecord(f, pos, side, len))
+			break;
 		pos += 16 + len;
 		demoplay.file_end = pos;
 	}
 
-	if (!first)
+	if (!first && !demoplay.start_known) // a multiview header gives the start
 	{
 		demoplay.start_time = first_t;
 		demoplay.start_known = true;
@@ -320,6 +266,7 @@ void CL_Demo_Play_Open(qfile_t *f, fs_offset_t data_start)
 {
 	mempool_t *pool = demoplay.pool;
 	char lenbuf[32];
+	qbool prescan;
 
 	CL_Demo_Play_Close();
 	memset(&demoplay, 0, sizeof(demoplay));
@@ -332,14 +279,16 @@ void CL_Demo_Play_Open(qfile_t *f, fs_offset_t data_start)
 	// a new playdemo always starts at 1x
 	Cvar_SetQuick(&cl_demo_speed, "1");
 
-	if (cl_demo_prescan.integer)
-	{
+	prescan = cl_demo_prescan.integer != 0;
+	// multiview: header and trailer index; decides whether to scan
+	CL_MVDemo_Open(f, &prescan);
+	if (prescan)
 		CL_Demo_Prescan(f);
-		FS_Seek(f, data_start, SEEK_SET);
-	}
+	FS_Seek(f, data_start, SEEK_SET);
 
 	dpsnprintf(lenbuf, sizeof(lenbuf), "%.3f", demoplay.times_valid ? demoplay.end_time - demoplay.start_time : 0.0f);
 	Cvar_SetQuick(&cl_demo_length, lenbuf);
+	CL_MVDemo_OpenDone();
 }
 
 void CL_Demo_Play_Close(void)
@@ -348,6 +297,7 @@ void CL_Demo_Play_Close(void)
 
 	if (!demoplay.open)
 		return;
+	CL_MVDemo_Close();
 	if (demoplay.sound_paused)
 	{
 		S_PauseGameSounds(false);
@@ -396,14 +346,14 @@ static float CL_Demo_CurrentTime(void)
 	return (float)max(t, 0);
 }
 
-static void CL_Demo_UpdateCvars(void)
+void CL_Demo_UpdateCvars(void)
 {
 	char buf[32];
 	int i;
 	double start = demoplay.start_known ? demoplay.start_time : 0;
 
 	CL_Demo_SetPausedCvar();
-	i = demoplay.seekstate == DEMOSEEK_FF ? 2 : (demoplay.seek_pending || demoplay.seekstate != DEMOSEEK_NONE) ? 1 : 0;
+	i = demoplay.seekstate == DEMOSEEK_FF && !CL_MVDemo_SeekInKey() ? 2 : (demoplay.seek_pending || demoplay.seekstate != DEMOSEEK_NONE) ? 1 : 0;
 	if (i != demoplay.cv_seeking)
 	{
 		demoplay.cv_seeking = i;
@@ -423,22 +373,26 @@ static void CL_Demo_UpdateCvars(void)
 		dp_strlcpy(demoplay.cv_time, buf, sizeof(demoplay.cv_time));
 		Cvar_SetQuick(&cl_demo_time, buf);
 	}
+	CL_MVDemo_UpdateCvars(); // multiview: watched player and player list
 }
 
 static void CL_Demo_PrintInfoLine(void)
 {
-	Con_Printf("MVINFO time=%.3f length=%.3f speed=%g paused=%d seeking=%d viewent=%d health=%d\n",
+	Con_Printf("MVINFO time=%.3f length=%.3f speed=%g paused=%d seeking=%d viewent=%d health=%d %s\n",
 		cls.demoplayback ? CL_Demo_CurrentTime() : 0.0f,
 		(cls.demoplayback && demoplay.times_valid) ? demoplay.end_time - demoplay.start_time : 0.0f,
 		cl_demo_speed.value,
 		(cls.demoplayback && cls.demopaused) ? 1 : 0,
 		demoplay.cv_seeking,
 		cls.demoplayback ? cl.viewentity : 0,
-		cls.demoplayback ? cl.stats[STAT_HEALTH] : 0);
+		cls.demoplayback ? cl.stats[STAT_HEALTH] : 0,
+		CL_MVDemo_InfoFields()); // active=, pov=, ..., matchid=
 }
 
 static void CL_Demo_Info_f(cmd_state_t *cmd)
 {
+	if (CL_MVDemo_InfoCommand(cmd)) // multiview: stats, owners, index
+		return;
 	if (Cmd_Argc(cmd) >= 2 && !strcmp(Cmd_Argv(cmd, 1), "sound"))
 	{
 		// test hook: game sound channels and dropped one-shot sounds
@@ -459,7 +413,10 @@ static void CL_Demo_Info_f(cmd_state_t *cmd)
 		(long long)demoplay.data_start, (long long)demoplay.file_end, (long long)demoplay.file_size,
 		CL_Demo_CurrentTime(), demoplay.times_valid ? demoplay.end_time - demoplay.start_time : 0.0f,
 		demoplay.times_valid ? "" : " (length unknown)", demoplay.at_end ? " (at end)" : "");
-	Con_Printf("pace: mtime0 %.6f mtime1 %.6f time %.6f start %.6f\n", cl.mtime[0], cl.mtime[1], cl.time, demoplay.start_known ? demoplay.start_time : 0.0);
+	Con_Printf("pace: mtime0 %.6f mtime1 %.6f time %.6f lastpov %.6f start %.6f\n", cl.mtime[0], cl.mtime[1], cl.time, CL_MVDemo_LastPOVTime(),
+		demoplay.start_known ? demoplay.start_time : 0.0);
+	if (CL_MVDemo_Info()) // multiview: header, index, view, keyframe seeks, slots
+		return;
 	Con_Printf("seek: state %d target %.3f seeks %d restarts %d aborts %d restart ms last %.1f max %.1f mean %.1f ff slices %d ms max %.2f mean %.2f record ms max %.2f\n",
 		(int)demoplay.seekstate, demoplay.seekstate != DEMOSEEK_NONE ? Demo_RelTime(demoplay.seek_target) : 0.0f,
 		demoplay.seek_count, demoplay.restart_count, demoplay.aborts, demoplay.restart_ms_last, demoplay.restart_ms_max,
@@ -471,8 +428,10 @@ void CL_Demo_Frame(void)
 {
 	if (!cls.demoplayback)
 		return;
+	CL_MVDemo_FrameBegin(); // multiview: apply the watched player
 	CL_Demo_UpdateCvars();
 	CL_Demo_UpdateSoundState();
+	CL_MVDemo_FrameEnd();
 	if (cl_demo_info_interval.value > 0 && host.realtime >= demoplay.info_next)
 	{
 		demoplay.info_next = host.realtime + cl_demo_info_interval.value;
@@ -515,6 +474,8 @@ void CL_Demo_OnServerinfo(void)
 		demoplay.seen_serverinfo = true;
 		return;
 	}
+	if (CL_MVDemo_OnMapChange()) // multiview: seeking is disabled instead
+		return;
 	// demo across a map change: the times are not monotonic, only forward skips
 	demoplay.times_valid = false;
 	Cvar_SetQuick(&cl_demo_length, "0");
@@ -523,6 +484,9 @@ void CL_Demo_OnServerinfo(void)
 /// rewinds to the first record; the fast-forward replays the demo from there
 static void CL_Demo_SeekRestart(void)
 {
+	fs_offset_t start = demoplay.data_start;
+	qbool key;
+
 	S_StopAllSounds(); // CL_ClearState does it too; a failed restart stays silent
 	// CL_VM_Init takes (and frees) cls.caughtcsprogsdata: give it a new copy
 	if (demoplay.csprogs && !cls.caughtcsprogsdata)
@@ -538,11 +502,13 @@ static void CL_Demo_SeekRestart(void)
 		cls.demopaused = false;
 		demoplay.autopaused_at_end = false;
 	}
-	FS_Seek(cls.demofile, demoplay.data_start, SEEK_SET);
+	key = CL_MVDemo_SeekRestart(&start); // multiview: may start at a keyframe
+	FS_Seek(cls.demofile, start, SEEK_SET);
 	demoplay.seekstate = DEMOSEEK_FF;
 	demoplay.slice_start = demoplay.restart_begin = Sys_DirtyTime();
 	demoplay.slice_restart = true;
-	Con_DPrintf("demo_seek: restarting from the start for %.3f\n", Demo_RelTime(demoplay.seek_target));
+	if (!key)
+		Con_DPrintf("demo_seek: restarting from the start for %.3f\n", Demo_RelTime(demoplay.seek_target));
 	CL_Demo_UpdateSoundState();
 	CL_Demo_UpdateCvars();
 }
@@ -551,6 +517,14 @@ void CL_Demo_SeekAbort(const char *reason)
 {
 	Con_Printf("demo_seek failed: %s\n", reason);
 	demoplay.aborts++;
+	if (CL_Demo_Seeking() && CL_MVDemo_SeekRetry())
+	{
+		// multiview: retry with the previous keyframe, next frame
+		demoplay.seekstate = DEMOSEEK_PENDING;
+		demoplay.pending_frames = 1;
+		CL_Demo_UpdateCvars();
+		return;
+	}
 	demoplay.seekstate = DEMOSEEK_NONE;
 	demoplay.seek_pending = false;
 	CL_Disconnect();
@@ -573,6 +547,8 @@ void CL_Demo_SeekPlan(void)
 	}
 	if (!demoplay.seek_pending)
 		return;
+	if (CL_MVDemo_SeekInKey())
+		return; // finish the keyframe first
 	if (cls.signon != SIGNONS && demoplay.seekstate == DEMOSEEK_NONE)
 		return; // still loading the demo
 	demoplay.seek_pending = false;
@@ -589,7 +565,8 @@ void CL_Demo_SeekPlan(void)
 	if (demoplay.seekstate == DEMOSEEK_NONE)
 		demoplay.seek_begin = Sys_DirtyTime();
 	demoplay.seek_count++;
-	if (target >= cl.mtime[0])
+	// multiview: a backward or far forward seek loads a keyframe
+	if (!CL_MVDemo_SeekToKey(target) && target >= cl.mtime[0])
 	{
 		// forward: read ahead without pacing
 		demoplay.seekstate = DEMOSEEK_FF;
@@ -606,7 +583,7 @@ void CL_Demo_SeekPlan(void)
 		CL_Demo_UpdateCvars();
 		return;
 	}
-	// backward: restart from the start next frame
+	// backward: restart from the start (or the keyframe) next frame
 	demoplay.seekstate = DEMOSEEK_PENDING;
 	demoplay.pending_frames = 0;
 	CL_Demo_UpdateCvars(); // cl_demo_seeking 1 is visible before CSQC is shut down
@@ -627,12 +604,15 @@ qbool CL_Demo_SeekStep(void)
 	double now;
 	qbool readone;
 
+	if (CL_MVDemo_SeekInKey())
+		return false; // the parts of a keyframe are read back to back
 	now = Sys_DirtyTime();
 	readone = demoplay.last_step > demoplay.slice_start; // a record was read in this frame's slice
 	if (readone)
 		demoplay.max_record_ms = max(demoplay.max_record_ms, (now - demoplay.last_step) * 1000.0);
 	demoplay.last_step = now;
-	if (cl.mtime[0] >= demoplay.seek_target)
+	// multiview: also the side records of the target tick
+	if (cl.mtime[0] >= demoplay.seek_target && CL_MVDemo_SeekReady())
 	{
 		CL_Demo_SeekSliceDone(now);
 		CL_Demo_SeekFinish();
@@ -687,6 +667,7 @@ static void CL_Demo_SeekFinish(void)
 		demoplay.restart_ms_max = max(demoplay.restart_ms_max, ms);
 		demoplay.restart_begin = 0;
 	}
+	CL_MVDemo_SeekFinish(); // multiview: the watched player at the target
 	Con_DPrintf("demo_seek: reached %.3f in %.1f ms\n", Demo_RelTime(cl.mtime[0]), (Sys_DirtyTime() - demoplay.seek_begin) * 1000.0);
 	CL_Demo_UpdateSoundState();
 	CL_Demo_UpdateCvars();
@@ -737,6 +718,11 @@ static void CL_Demo_SeekCommand(const char *arg)
 	if (cls.timedemo)
 	{
 		Con_Printf("demo_seek: not available in timedemo\n");
+		return;
+	}
+	if (!CL_MVDemo_Seekable())
+	{
+		Con_Printf("demo_seek: this demo cannot be seeked\n");
 		return;
 	}
 	if (*arg == '+' || *arg == '-')
@@ -838,6 +824,7 @@ static void CL_Demo_StateHash_f(cmd_state_t *cmd)
 	unsigned int hstats, hscores = 2166136261u, hents = 2166136261u, hcsqc = 2166136261u, total;
 	int i, j, nents = 0, ncsqc = 0;
 	entity_state_t *s;
+	char mvtail[64];
 
 	if (!cls.demoplayback || cls.signon != SIGNONS)
 	{
@@ -869,8 +856,9 @@ static void CL_Demo_StateHash_f(cmd_state_t *cmd)
 			hcsqc = Demo_HashInt(hcsqc, i);
 		}
 	total = Demo_HashInt(Demo_HashInt(Demo_HashInt(Demo_HashInt(2166136261u, hstats), hscores), hents), hcsqc);
-	Con_Printf("MVHASH %08x mtime0=%.6f stats=%08x scores=%08x ents=%08x/%d csqc=%08x/%d\n", total, cl.mtime[0],
-		hstats, hscores, hents, nents, hcsqc, ncsqc);
+	total = CL_MVDemo_StateHash(total, mvtail, sizeof(mvtail)); // multiview: slots=, pov=
+	Con_Printf("MVHASH %08x mtime0=%.6f stats=%08x scores=%08x ents=%08x/%d csqc=%08x/%d %s\n", total, cl.mtime[0],
+		hstats, hscores, hents, nents, hcsqc, ncsqc, mvtail);
 }
 
 /*
@@ -885,6 +873,11 @@ qbool CL_Demo_End(fs_offset_t rewind_to)
 
 	if (!cls.demoplayback)
 		return false;
+	if (CL_MVDemo_SeekInKey())
+	{
+		CL_Demo_SeekAbort("end of file inside KEY");
+		return true;
+	}
 	if (demoplay.seekstate == DEMOSEEK_PENDING)
 		return true; // a restart is already planned
 	if (CL_Demo_Seeking())
@@ -947,8 +940,10 @@ void CL_Demo_Play_Init(void)
 
 	Cmd_AddCommand(CF_CLIENT, "demo_speedup", CL_Demo_SpeedUp_f, "demo playback: next higher speed (0.125, 0.25, 0.5, 1, 2, 4, 8, 16)");
 	Cmd_AddCommand(CF_CLIENT, "demo_speeddown", CL_Demo_SpeedDown_f, "demo playback: next lower speed (0.125, 0.25, 0.5, 1, 2, 4, 8, 16)");
-	Cmd_AddCommand(CF_CLIENT, "demo_info", CL_Demo_Info_f, "print the demo playback state; the first line (MVINFO ...) is machine readable; \"demo_info sound\" prints the game sound channels");
+	Cmd_AddCommand(CF_CLIENT, "demo_info", CL_Demo_Info_f, "print the demo playback state; the first line (MVINFO ...) is machine readable; \"demo_info sound\" prints the game sound channels, \"demo_info stats cl|base|<entnum>\" a stats array, \"demo_info index\" the keyframe index of a multiview demo");
 	Cmd_AddCommand(CF_CLIENT, "demo_seek", CL_Demo_Seek_f, "demo playback: go to a time (seconds, m:ss or h:mm:ss from the start; +t or -t relative to the current time)");
 	Cmd_AddCommand(CF_CLIENT, "demo_skip", CL_Demo_Skip_f, "demo playback: skip forward by the given seconds (default cl_demo_skipstep); negative skips back");
-	Cmd_AddCommand(CF_CLIENT, "demo_statehash", CL_Demo_StateHash_f, "print a hash of the demo client state (stats, scores, entities); for tests");
+	Cmd_AddCommand(CF_CLIENT, "demo_statehash", CL_Demo_StateHash_f, "print a hash of the demo client state (stats, scores, entities, multiview slots); for tests");
+
+	CL_MVDemo_Init();
 }

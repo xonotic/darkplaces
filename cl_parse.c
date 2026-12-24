@@ -3447,6 +3447,10 @@ CL_ParseServerMessage
 =====================
 */
 int parsingerror = false;
+
+/// set while CL_ParseServerMessage parses the private bytes of a multiview
+/// demo PRIV record: only an allowlist of svcs is parsed (CL_MVDemo_PrivAllowed)
+qbool cl_parse_restricted = false;
 void CL_ParseServerMessage(void)
 {
 	int			cmd;
@@ -3859,6 +3863,14 @@ void CL_ParseServerMessage(void)
 				break;		// end of message
 			}
 
+			// multiview demo PRIV payload: only messages a player's own
+			// client may get privately, nothing that changes the connection
+			if (cl_parse_restricted && ((cmd & 128) || !CL_MVDemo_PrivAllowed(cmd)))
+			{
+				Con_DPrintf("mvdemo: svc %i not allowed in PRIV, rest of payload dropped\n", cmd);
+				break;
+			}
+
 			cmdindex = cmdcount & 31;
 			cmdcount++;
 			cmdlog[cmdindex] = cmd;
@@ -3923,7 +3935,17 @@ void CL_ParseServerMessage(void)
 				break;
 
 			case svc_clientdata:
-				CL_ParseClientdata();
+				if (CL_MVDemo_Active())
+				{
+					// multiview demo: the recorder's own stats must not
+					// replace the watched player's
+					int save[MVD_POV_STAT_LIMIT];
+					CL_MVDemo_BaseClientdataBegin(save);
+					CL_ParseClientdata();
+					CL_MVDemo_BaseClientdataEnd(save);
+				}
+				else
+					CL_ParseClientdata();
 				break;
 
 			case svc_version:
@@ -4004,6 +4026,10 @@ void CL_ParseServerMessage(void)
 						}
 					}
 				}
+				// multiview demo PRIV: never commands that change the
+				// connection, the demo or the configuration
+				if (cl_parse_restricted && !CL_MVDemo_PrivStuffAllowed(temp))
+					break;
 				CL_VM_Parse_StuffCmd(temp, cl_readstring_len);	//[515]: csqc
 				break;
 
@@ -4017,6 +4043,13 @@ void CL_ParseServerMessage(void)
 				break;
 
 			case svc_setangle:
+				if (CL_MVDemo_Active())
+				{
+					// multiview demo: the view angles come from the watched player
+					for (i=0 ; i<3 ; i++)
+						MSG_ReadAngle(&cl_message, cls.protocol);
+					break;
+				}
 				for (i=0 ; i<3 ; i++)
 					cl.viewangles[i] = MSG_ReadAngle(&cl_message, cls.protocol);
 				if (!cls.demoplayback)
@@ -4030,9 +4063,16 @@ void CL_ParseServerMessage(void)
 				break;
 
 			case svc_setview:
-				cl.viewentity = (unsigned short)MSG_ReadShort(&cl_message);
-				if (cl.viewentity >= MAX_EDICTS)
+				i = (unsigned short)MSG_ReadShort(&cl_message);
+				if (i >= MAX_EDICTS)
 					Host_Error("svc_setview >= MAX_EDICTS");
+				if (CL_MVDemo_Active())
+				{
+					// multiview demo: the view follows the watched player
+					CL_MVDemo_OnSetview(i);
+					break;
+				}
+				cl.viewentity = i;
 				if (cl.viewentity >= cl.max_entities)
 					CL_ExpandEntities(cl.viewentity);
 				// LadyHavoc: assume first setview recieved is the real player entity
@@ -4197,14 +4237,22 @@ void CL_ParseServerMessage(void)
 				i = MSG_ReadByte(&cl_message);
 				if (i < 0 || i >= MAX_CL_STATS)
 					Host_Error ("svc_updatestat: %i is invalid", i);
-				cl.stats[i] = MSG_ReadLong(&cl_message);
+				{
+					int v = MSG_ReadLong(&cl_message);
+					if (!CL_MVDemo_RedirectStat(i, v))
+						cl.stats[i] = v;
+				}
 				break;
 
 			case svc_updatestatubyte:
 				i = MSG_ReadByte(&cl_message);
 				if (i < 0 || i >= MAX_CL_STATS)
 					Host_Error ("svc_updatestat: %i is invalid", i);
-				cl.stats[i] = MSG_ReadByte(&cl_message);
+				{
+					int v = MSG_ReadByte(&cl_message);
+					if (!CL_MVDemo_RedirectStat(i, v))
+						cl.stats[i] = v;
+				}
 				break;
 
 			case svc_spawnstaticsound:
@@ -4329,7 +4377,7 @@ void CL_ParseServerMessage(void)
 
 	// LadyHavoc: this was at the start of the function before cl_autodemo was
 	// implemented
-	if (cls.demorecording)
+	if (cls.demorecording && !cl_parse_restricted)
 	{
 		CL_WriteDemoMessage (&cl_message);
 //		R_TimeReport("WriteDemo");
@@ -4347,6 +4395,8 @@ void CL_Parse_DumpPacket(void)
 
 void CL_Parse_ErrorCleanUp(void)
 {
+	cl_parse_restricted = false;
+	CL_MVDemo_ParseErrorCleanUp();
 	CL_StopDownload(0, 0);
 	QW_CL_StopUpload_f(cmd_local);
 }

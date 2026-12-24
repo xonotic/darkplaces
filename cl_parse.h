@@ -11,6 +11,7 @@ void CL_Parse_Shutdown(void);
 void CL_ParseServerMessage(void);
 void CL_Parse_DumpPacket(void);
 void CL_Parse_ErrorCleanUp(void);
+extern qbool cl_parse_restricted;
 void QW_CL_StartUpload(unsigned char *data, int size);
 void CL_KeepaliveMessage(qbool readmessages); // call this during loading of large content
 
