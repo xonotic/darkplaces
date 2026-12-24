@@ -699,7 +699,8 @@ particle_t *CL_NewParticle(
 	int l1, l2, r, g, b;
 	particle_t *part;
 	vec3_t v;
-	if (!cl_particles.integer)
+	// cl_demo_suppress_effects: demo seek fast-forward
+	if (!cl_particles.integer || cl_demo_suppress_effects)
 		return NULL;
 	for (;cl.free_particle < cl.max_particles && cl.particles[cl.free_particle].typeindex;cl.free_particle++);
 	if (cl.free_particle >= cl.max_particles)
@@ -961,7 +962,7 @@ void CL_SpawnDecalParticleForSurface(int hitent, const vec3_t org, const vec3_t 
 	int l1, l2;
 	entity_render_t *ent = &cl.entities[hitent].render;
 	unsigned char color[3];
-	if (!cl_decals.integer)
+	if (!cl_decals.integer || cl_demo_suppress_effects)
 		return;
 	if (!ent->allowdecals)
 		return;
@@ -987,6 +988,8 @@ void CL_SpawnDecalParticleForPoint(const vec3_t org, float maxdist, float size, 
 	vec3_t org2;
 	int besthitent = 0, hitent;
 	trace_t trace;
+	if (cl_demo_suppress_effects)
+		return; // demo seek fast-forward: no decals
 	bestfrac = 10;
 	for (i = 0;i < 32;i++)
 	{
@@ -1027,6 +1030,8 @@ static void CL_ParticleEffect_Fallback(int effectnameindex, float count, const v
 	matrix4x4_t lightmatrix;
 	particle_t *part;
 
+	if (cl_demo_suppress_effects)
+		return; // demo seek fast-forward: no particles, lights or traces
 	VectorLerp(originmins, 0.5, originmaxs, center);
 	Matrix4x4_CreateTranslate(&lightmatrix, center[0], center[1], center[2]);
 	if (effectnameindex == EFFECT_SVC_PARTICLE)
@@ -1570,6 +1575,8 @@ static void CL_NewParticlesFromEffectinfo(int effectnameindex, float pcount, con
 {
 	qbool found = false;
 	char vabuf[1024];
+	if (cl_demo_suppress_effects)
+		return; // demo seek fast-forward: no particles, lights or traces
 	if (effectnameindex < 1 || effectnameindex >= MAX_PARTICLEEFFECTNAME || !particleeffectname[effectnameindex][0])
 	{
 		Con_DPrintf("Unknown effect number %i received from server\n", effectnameindex);

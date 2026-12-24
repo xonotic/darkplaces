@@ -88,6 +88,7 @@ void CL_StopPlayback (void)
 	if (!cls.demoplayback)
 		return;
 
+	CL_Demo_Play_Close();
 	FS_Close (cls.demofile);
 	cls.demoplayback = false;
 	cls.demofile = NULL;
@@ -188,12 +189,20 @@ void CL_ReadDemoMessage(void)
 {
 	int i;
 	float f;
+	int len;
+	fs_offset_t recstart;
 
 	if (!cls.demoplayback)
 		return;
 
-	// LadyHavoc: pausedemo
-	if (cls.demopaused)
+	// demo_seek: may restart the demo or start a fast-forward
+	CL_Demo_SeekPlan();
+
+	// LadyHavoc: pausedemo (a running seek still reads)
+	if (cls.demopaused && !CL_Demo_Seeking())
+		return;
+	// a restart starts next frame, after "seeking" was drawn
+	if (CL_Demo_SeekWaiting())
 		return;
 
 	for (;;)
@@ -202,7 +211,13 @@ void CL_ReadDemoMessage(void)
 		// always grab until fully connected
 		if (cls.signon == SIGNONS)
 		{
-			if (cls.timedemo)
+			if (CL_Demo_Seeking())
+			{
+				// unpaced fast-forward, limited per frame
+				if (CL_Demo_SeekStep())
+					return;
+			}
+			else if (cls.timedemo)
 			{
 				cls.td_frames++;
 				cls.td_onesecondframes++;
@@ -249,11 +264,32 @@ void CL_ReadDemoMessage(void)
 		 * That will be delayed if curl must first (down)load the map.
 		 */
 		if (cls.signon == 1 && cl.loadcsqc) // waiting for CL_VM_Init() to be called
-			return;
+		{
+			if (!CL_Demo_Seeking())
+				return;
+			// seeking: run cl_begindownloads now instead of next frame
+			Cbuf_Execute((cmd_local)->cbuf);
+			if (!cls.demoplayback)
+				return;
+			if (cl.loadcsqc)
+			{
+				CL_Demo_SeekAbort("csqc did not load");
+				return;
+			}
+		}
 
 		// get the next message
-		FS_Read(cls.demofile, &cl_message.cursize, 4);
-		cl_message.cursize = LittleLong(cl_message.cursize);
+		recstart = FS_Tell(cls.demofile);
+		if (FS_Read(cls.demofile, &len, 4) != 4)
+		{
+			// end of file; without this check cl_message.cursize kept its old
+			// value, which could loop forever on a client->server record
+			if (CL_Demo_End(recstart))
+				return;
+			CL_Disconnect();
+			return;
+		}
+		cl_message.cursize = LittleLong(len);
 		if(cl_message.cursize & DEMOMSG_CLIENT_TO_SERVER) // This is a client->server message! Ignore for now!
 		{
 			// skip over demo packet
@@ -285,11 +321,17 @@ void CL_ReadDemoMessage(void)
 			if (!cls.demoplayback)
 				return;
 
+			// svc_disconnect turned into the end-of-demo pause
+			if (CL_Demo_AtEnd())
+				return;
+
 			if (cls.timedemo)
 				return;
 		}
 		else
 		{
+			if (CL_Demo_End(recstart))
+				return;
 			CL_Disconnect();
 			return;
 		}
@@ -446,7 +488,7 @@ void CL_PlayDemo(const char *demo)
 	cls.state = ca_connected;
 	cls.forcetrack = 0;
 
-	while ((c = FS_Getc (cls.demofile)) != '\n')
+	while ((c = FS_Getc (cls.demofile)) != '\n' && c != EOF)
 		if (c == '-')
 			neg = true;
 		else
@@ -454,6 +496,8 @@ void CL_PlayDemo(const char *demo)
 
 	if (neg)
 		cls.forcetrack = -cls.forcetrack;
+
+	CL_Demo_Play_Open(cls.demofile, FS_Tell(cls.demofile));
 
 	cls.demostarting = false;
 }
@@ -732,6 +776,7 @@ static void CL_PauseDemo_f(cmd_state_t *cmd)
 		Con_Print("Demo paused\n");
 	else
 		Con_Print("Demo unpaused\n");
+	CL_Demo_PauseChanged();
 }
 
 void CL_Demo_Init(void)
@@ -749,4 +794,5 @@ void CL_Demo_Init(void)
 	Cvar_RegisterVariable (&cl_autodemo_nameformat);
 	Cvar_RegisterVariable (&cl_autodemo_delete);
 	Cvar_RegisterVariable (&cl_startdemos);
+	CL_Demo_Play_Init();
 }

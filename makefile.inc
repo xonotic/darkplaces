@@ -24,6 +24,7 @@ OBJ_COMMON= \
 	cl_cmd.o \
 	cl_collision.o \
 	cl_demo.o \
+	cl_demo_play.o \
 	cl_ents.o \
 	cl_ents4.o \
 	cl_ents5.o \

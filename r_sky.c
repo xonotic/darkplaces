@@ -149,7 +149,13 @@ static int R_LoadSkyBox(void)
 int R_SetSkyBox(const char *sky)
 {
 	if (strcmp(sky, skyname) == 0) // no change
+	{
+		int i;
+		// still in use: a level change (R_Modules_NewMap) must not purge it
+		for (i = 0;i < 6;i++)
+			R_SkinFrame_MarkUsed(skyboxskinframe[i]);
 		return true;
+	}
 
 	if (strlen(sky) > 1000)
 	{
