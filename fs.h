@@ -73,6 +73,8 @@ int FS_Close (qfile_t* file);
 void FS_RemoveOnClose(qfile_t* file);
 fs_offset_t FS_Write (qfile_t* file, const void* data, size_t datasize);
 fs_offset_t FS_Read (qfile_t* file, void* buffer, size_t buffersize);
+/// copies up to buffersize (<= 64) bytes from the current position without moving it
+fs_offset_t FS_Peek (qfile_t* file, void* buffer, size_t buffersize);
 int FS_Print(qfile_t* file, const char *msg);
 int FS_Printf(qfile_t* file, const char* format, ...) DP_FUNC_PRINTF(2);
 int FS_VPrintf(qfile_t* file, const char* format, va_list ap);
@@ -148,6 +150,8 @@ int FS_SysFileType (const char *filename);
 const char *FS_FileExists (const char *filename);
 /// Look for a file in the filesystem only
 qbool FS_SysFileExists (const char *filename);
+/// Rename a file in the filesystem only (absolute paths)
+qbool FS_SysRename (const char *from, const char *to);
 
 unsigned char *FS_Deflate(const unsigned char *data, size_t size, size_t *deflated_size, int level, mempool_t *mempool);
 unsigned char *FS_Inflate(const unsigned char *data, size_t size, size_t *inflated_size, mempool_t *mempool);

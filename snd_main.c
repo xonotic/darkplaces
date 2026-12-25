@@ -1576,6 +1576,17 @@ int S_StartSound_StartPosition_Flags (int entnum, int entchannel, sfx_t *sfx, ve
 	if (snd_renderbuffer == NULL || sfx == NULL || nosound.integer)
 		return -1;
 
+	// demo seeking or fast playback: drop one-shot game sounds, keep loops
+	// (same loop test as SND_PickChannel) and menu sounds
+	if (cl_demo_suppress_oneshot_sounds && sfx != &changevolume_sfx
+	 && !(sfx->flags & SFXFLAG_MENUSOUND)
+	 && !(flags & CHANNELFLAG_FORCELOOP)
+	 && !(sfx->fetcher && sfx->loopstart < sfx->total_length))
+	{
+		cl_demo_dropped_sounds++;
+		return -1;
+	}
+
 	if(sfx == &changevolume_sfx)
 	{
 		if (!IS_CHAN_SINGLE(entchannel))
@@ -1757,6 +1768,25 @@ void S_PauseGameSounds (qbool toggle)
 		ch = &channels[i];
 		if (ch->sfx != NULL && ! (ch->flags & CHANNELFLAG_LOCALSOUND))
 			S_SetChannelFlag (i, CHANNELFLAG_PAUSED, toggle);
+	}
+}
+
+void S_GameChannelStats (int *active, int *looping, int *paused)
+{
+	unsigned int i;
+	channel_t *ch;
+
+	*active = *looping = *paused = 0;
+	for (i = 0; i < total_channels; i++)
+	{
+		ch = &channels[i];
+		if (ch->sfx == NULL || (ch->flags & CHANNELFLAG_LOCALSOUND))
+			continue;
+		(*active)++;
+		if ((ch->flags & CHANNELFLAG_FORCELOOP) || (ch->sfx->fetcher && ch->sfx->loopstart < ch->sfx->total_length))
+			(*looping)++;
+		if (ch->flags & CHANNELFLAG_PAUSED)
+			(*paused)++;
 	}
 }
 

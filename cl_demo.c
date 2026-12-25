@@ -88,6 +88,7 @@ void CL_StopPlayback (void)
 	if (!cls.demoplayback)
 		return;
 
+	CL_Demo_Play_Close();
 	FS_Close (cls.demofile);
 	cls.demoplayback = false;
 	cls.demofile = NULL;
@@ -187,13 +188,22 @@ Handles playback of demos
 void CL_ReadDemoMessage(void)
 {
 	int i;
+	qbool td_counted = false, td_drain = false;
 	float f;
+	int len;
+	fs_offset_t recstart;
 
 	if (!cls.demoplayback)
 		return;
 
-	// LadyHavoc: pausedemo
-	if (cls.demopaused)
+	// demo_seek: may restart the demo (multiview: load a keyframe) or start a fast-forward
+	CL_Demo_SeekPlan();
+
+	// LadyHavoc: pausedemo (a running seek still reads)
+	if (cls.demopaused && !CL_Demo_Seeking())
+		return;
+	// a restart starts next frame, after "seeking" was drawn
+	if (CL_Demo_SeekWaiting())
 		return;
 
 	for (;;)
@@ -202,8 +212,26 @@ void CL_ReadDemoMessage(void)
 		// always grab until fully connected
 		if (cls.signon == SIGNONS)
 		{
-			if (cls.timedemo)
+			if (CL_Demo_Seeking())
 			{
+				// unpaced fast-forward, limited per frame
+				if (CL_Demo_SeekStep())
+					return;
+			}
+			else if (cls.timedemo && td_drain)
+			{
+				// multiview: after this frame's datagram only its side records
+				if (!CL_MVDemo_NextIsSideRecord())
+					return;
+			}
+			else if (cls.timedemo && td_counted)
+			{
+				// multiview side records read in the same frame as their
+				// datagram: not a frame of their own
+			}
+			else if (cls.timedemo)
+			{
+				td_counted = true;
 				cls.td_frames++;
 				cls.td_onesecondframes++;
 				// if this is the first official frame we can now grab the real
@@ -239,8 +267,11 @@ void CL_ReadDemoMessage(void)
 			}
 			else if (cl.time < cl.mtime[0])
 			{
-				// don't need another message yet
-				return;
+				// don't need another message yet; but a multiview demo
+				// stores the side records of a tick after its datagram,
+				// so read those first (they take no time)
+				if (!(CL_MVDemo_Active() && CL_MVDemo_NextIsSideRecord()))
+					return;
 			}
 		}
 
@@ -249,16 +280,60 @@ void CL_ReadDemoMessage(void)
 		 * That will be delayed if curl must first (down)load the map.
 		 */
 		if (cls.signon == 1 && cl.loadcsqc) // waiting for CL_VM_Init() to be called
-			return;
+		{
+			if (!CL_Demo_Seeking())
+				return;
+			// seeking: run cl_begindownloads now instead of next frame
+			Cbuf_Execute((cmd_local)->cbuf);
+			if (!cls.demoplayback)
+				return;
+			if (cl.loadcsqc)
+			{
+				CL_Demo_SeekAbort("csqc did not load");
+				return;
+			}
+		}
 
 		// get the next message
-		FS_Read(cls.demofile, &cl_message.cursize, 4);
-		cl_message.cursize = LittleLong(cl_message.cursize);
+		recstart = FS_Tell(cls.demofile);
+		if (CL_MVDemo_PastEnd(recstart))
+		{
+			// multiview: truncated tail, or the trailer index was reached
+			if (CL_Demo_End(recstart))
+				return;
+			CL_Disconnect();
+			return;
+		}
+		if (FS_Read(cls.demofile, &len, 4) != 4)
+		{
+			// end of file; without this check cl_message.cursize kept its old
+			// value, which could loop forever on a client->server record
+			if (CL_Demo_End(recstart))
+				return;
+			CL_Disconnect();
+			return;
+		}
+		cl_message.cursize = LittleLong(len);
 		if(cl_message.cursize & DEMOMSG_CLIENT_TO_SERVER) // This is a client->server message! Ignore for now!
 		{
+			if (CL_MVDemo_Active())
+			{
+				// multiview side record (or a foreign one, skipped)
+				if (!CL_MVDemo_ReadSideRecord(cl_message.cursize & (~DEMOMSG_CLIENT_TO_SERVER), recstart))
+					return;
+				if (!cls.demoplayback || CL_Demo_SeekWaiting())
+					return;
+				continue;
+			}
 			// skip over demo packet
 			FS_Seek(cls.demofile, 12 + (cl_message.cursize & (~DEMOMSG_CLIENT_TO_SERVER)), SEEK_CUR);
 			continue;
+		}
+		if (CL_MVDemo_SeekInKey())
+		{
+			// 00-format.md section 5.5: nothing is interleaved inside a keyframe
+			CL_Demo_SeekAbort("unexpected base record inside KEY");
+			return;
 		}
 		if (cl_message.cursize > cl_message.maxsize)
 		{
@@ -266,11 +341,20 @@ void CL_ReadDemoMessage(void)
 			cl_message.cursize = 0;
 			return;
 		}
-		VectorCopy(cl.mviewangles[0], cl.mviewangles[1]);
-		for (i = 0;i < 3;i++)
+		if (CL_MVDemo_Active())
 		{
-			FS_Read(cls.demofile, &f, 4);
-			cl.mviewangles[0][i] = LittleFloat(f);
+			// the record angles of a multiview demo are the recorder's,
+			// the view angles come from the watched player
+			FS_Seek(cls.demofile, 12, SEEK_CUR);
+		}
+		else
+		{
+			VectorCopy(cl.mviewangles[0], cl.mviewangles[1]);
+			for (i = 0;i < 3;i++)
+			{
+				FS_Read(cls.demofile, &f, 4);
+				cl.mviewangles[0][i] = LittleFloat(f);
+			}
 		}
 
 		if (FS_Read(cls.demofile, cl_message.data, cl_message.cursize) == cl_message.cursize)
@@ -285,11 +369,29 @@ void CL_ReadDemoMessage(void)
 			if (!cls.demoplayback)
 				return;
 
-			if (cls.timedemo)
+			// svc_disconnect turned into the end-of-demo pause
+			if (CL_Demo_AtEnd())
 				return;
+			// multiview: a keyframe load was planned (seek abort)
+			if (CL_Demo_SeekWaiting())
+				return;
+
+			if (cls.timedemo)
+			{
+				// multiview: the side records of this tick (view, stats)
+				// belong to the frame that renders its datagram
+				if (CL_MVDemo_Active() && CL_MVDemo_NextIsSideRecord())
+				{
+					td_drain = true;
+					continue;
+				}
+				return;
+			}
 		}
 		else
 		{
+			if (CL_Demo_End(recstart))
+				return;
 			CL_Disconnect();
 			return;
 		}
@@ -446,7 +548,7 @@ void CL_PlayDemo(const char *demo)
 	cls.state = ca_connected;
 	cls.forcetrack = 0;
 
-	while ((c = FS_Getc (cls.demofile)) != '\n')
+	while ((c = FS_Getc (cls.demofile)) != '\n' && c != EOF)
 		if (c == '-')
 			neg = true;
 		else
@@ -454,6 +556,8 @@ void CL_PlayDemo(const char *demo)
 
 	if (neg)
 		cls.forcetrack = -cls.forcetrack;
+
+	CL_Demo_Play_Open(cls.demofile, FS_Tell(cls.demofile));
 
 	cls.demostarting = false;
 }
@@ -732,6 +836,7 @@ static void CL_PauseDemo_f(cmd_state_t *cmd)
 		Con_Print("Demo paused\n");
 	else
 		Con_Print("Demo unpaused\n");
+	CL_Demo_PauseChanged();
 }
 
 void CL_Demo_Init(void)
@@ -749,4 +854,5 @@ void CL_Demo_Init(void)
 	Cvar_RegisterVariable (&cl_autodemo_nameformat);
 	Cvar_RegisterVariable (&cl_autodemo_delete);
 	Cvar_RegisterVariable (&cl_startdemos);
+	CL_Demo_Play_Init();
 }

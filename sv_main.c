@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "sv_demo.h"
+#include "sv_mvdemo.h"
 #include "libcurl.h"
 #include "csprogs.h"
 #include "thread.h"
@@ -701,6 +702,7 @@ void SV_Init (void)
 	Cvar_RegisterVariable (&sv_autodemo_perclient);
 	Cvar_RegisterVariable (&sv_autodemo_perclient_nameformat);
 	Cvar_RegisterVariable (&sv_autodemo_perclient_discardable);
+	SV_MVDemo_Init();
 
 	Cvar_RegisterVariable (&halflifebsp);
 	Cvar_RegisterVariable (&sv_mapformat_is_quake2);
@@ -953,6 +955,8 @@ void SV_ConnectClient (int clientnum, netconn_t *netconnection)
 		memset(client, 0, sizeof(*client));
 	client->active = true;
 	client->netconnection = netconnection;
+	// new occupant of this slot for multiview demos (generation)
+	SV_MVDemo_OnConnect(clientnum);
 
 	Con_DPrintf("Client %s connected\n", client->netconnection ? client->netconnection->address : "botclient");
 
@@ -1040,8 +1044,10 @@ void SV_DropClient(qbool leaving, const char *fmt, ... )
 
 	SV_StopDemoRecording(host_client);
 
-	// make sure edict is not corrupt (from a level change for example)
-	host_client->edict = PRVM_EDICT_NUM(host_client - svs.clients + 1);
+	// make sure edict is not corrupt (from a level change for example);
+	// after a QC crash (Host_Error -> PRVM_Crash) the progs are already
+	// unloaded and there is no edict left to look up
+	host_client->edict = prog->loaded ? PRVM_EDICT_NUM(host_client - svs.clients + 1) : NULL;
 
 	if (host_client->netconnection)
 	{
@@ -1131,7 +1137,7 @@ void SV_DropClient(qbool leaving, const char *fmt, ... )
 	if (host_client->entitydatabase5)
 		EntityFrame5_FreeDatabase(host_client->entitydatabase5);
 
-	if (sv.active)
+	if (sv.active && host_client->edict)
 	{
 		// clear a fields that matter to DP_SV_CLIENTNAME and DP_SV_CLIENTCOLORS, and also frags
 		PRVM_ED_ClearEdict(prog, host_client->edict);
@@ -1245,6 +1251,17 @@ static void SV_Download_f(cmd_state_t *cmd)
 		SV_ClientPrintf("Downloads are disabled on this server\n");
 		SV_ClientCommands("\nstopdownload\n");
 		return;
+	}
+
+	{
+		// with sv_allowdownloads 1: never a multiview demo that is still being recorded
+		const char *mvreason = NULL;
+		if (!is_csqc && SV_MVDemo_DownloadRefused(Cmd_Argv(cmd, 1), &mvreason))
+		{
+			SV_ClientPrintf("Download rejected: %s\n", mvreason);
+			SV_ClientCommands("\nstopdownload\n");
+			return;
+		}
 	}
 
 	Download_CheckExtensions(cmd);
@@ -1847,6 +1864,9 @@ void SV_SpawnServer (const char *map)
 		S_StopAllSounds();
 	}
 
+	// stop a multiview demo before the VM (and the recorder entity) goes away
+	SV_MVDemo_SpawnServerBegin();
+
 	if(sv.active)
 		SV_VM_Shutdown(false);
 
@@ -2110,6 +2130,7 @@ void SV_SpawnServer (const char *map)
 	Cvar_SetQuick(&sv_worldmessage, PRVM_GetString(prog, PRVM_serveredictstring(prog->edicts, message)));
 
 	Con_Printf("Server spawned.\n");
+	SV_MVDemo_SpawnServerEnd();
 	NetConn_Heartbeat (2);
 
 	if(!host_isclient.integer)
@@ -2133,6 +2154,9 @@ void SV_Shutdown(void)
 
 	if (!sv.active)
 		goto end;
+
+	// terminate a multiview demo (also after a Host_Error)
+	SV_MVDemo_Shutdown();
 
 	Con_DPrintf("SV_Shutdown\n");
 

@@ -385,21 +385,24 @@ void CL_ParseEntityLump(char *entdata)
 {
 	qbool loadedsky = false;
 	const char *data;
-	char key[128], value[MAX_INPUTLINE];
+	char key[128], value[MAX_INPUTLINE], sky[MAX_INPUTLINE];
 	FOG_clear(); // LadyHavoc: no fog until set
 	// LadyHavoc: default to the map's sky (q3 shader parsing sets this)
-	R_SetSkyBox(cl.worldmodel->brush.skybox);
+	// the skybox is set once at the end (R_SetSkyBox reloads all six images
+	// whenever the name changes): reloading the same map, e.g. a demo seek,
+	// then keeps the loaded skybox instead of decoding it twice
+	dp_strlcpy(sky, cl.worldmodel->brush.skybox, sizeof(sky));
 	data = entdata;
 	if (!data)
-		return;
+		goto done;
 	if (!COM_ParseToken_Simple(&data, false, false, true))
-		return; // error
+		goto done; // error
 	if (com_token[0] != '{')
-		return; // error
+		goto done; // error
 	while (1)
 	{
 		if (!COM_ParseToken_Simple(&data, false, false, true))
-			return; // error
+			goto done; // error
 		if (com_token[0] == '}')
 			break; // end of worldspawn
 		if (com_token[0] == '_')
@@ -409,22 +412,22 @@ void CL_ParseEntityLump(char *entdata)
 		while (key[strlen(key)-1] == ' ') // remove trailing spaces
 			key[strlen(key)-1] = 0;
 		if (!COM_ParseToken_Simple(&data, false, false, true))
-			return; // error
+			goto done; // error
 		dp_strlcpy (value, com_token, sizeof (value));
 		if (!strcmp("sky", key))
 		{
 			loadedsky = true;
-			R_SetSkyBox(value);
+			dp_strlcpy(sky, value, sizeof(sky));
 		}
 		else if (!strcmp("skyname", key)) // non-standard, introduced by QuakeForge... sigh.
 		{
 			loadedsky = true;
-			R_SetSkyBox(value);
+			dp_strlcpy(sky, value, sizeof(sky));
 		}
 		else if (!strcmp("qlsky", key)) // non-standard, introduced by QuakeLives (EEK)
 		{
 			loadedsky = true;
-			R_SetSkyBox(value);
+			dp_strlcpy(sky, value, sizeof(sky));
 		}
 		else if (!strcmp("fog", key))
 		{
@@ -470,7 +473,9 @@ void CL_ParseEntityLump(char *entdata)
 	}
 
 	if (!loadedsky && cl.worldmodel->brush.isq2bsp)
-		R_SetSkyBox("unit1_");
+		dp_strlcpy(sky, "unit1_", sizeof(sky));
+done:
+	R_SetSkyBox(sky);
 }
 
 extern cvar_t con_chatsound_team_file;
@@ -1440,6 +1445,8 @@ static void CL_StopDownload(int size, int crc)
 							cls.caughtcsprogsdata = (unsigned char *) Mem_Alloc(cls.permanentmempool, cls.qw_downloadmemorycursize);
 							memcpy(cls.caughtcsprogsdata, cls.qw_downloadmemory, cls.qw_downloadmemorycursize);
 							cls.caughtcsprogsdatasize = cls.qw_downloadmemorycursize;
+							// demo seeks reload csprogs from this copy
+							CL_Demo_NoteCSProgs(cls.caughtcsprogsdata, cls.caughtcsprogsdatasize);
 							Con_DPrintf("Buffered \"%s\"\n", name);
 						}
 					}
@@ -1656,6 +1663,10 @@ static void CL_SignonReply(int signon_stage)
 		break;
 
 	case 4:
+		// a demo seek needs the same models and sounds again right away,
+		// and keeps the notify lines
+		if (CL_Demo_Seeking())
+			break;
 		// after the level has been loaded, we shouldn't need the shaders, and
 		// if they are needed again they will be automatically loaded...
 		// we also don't need the unused models or sounds from the last level
@@ -1692,10 +1703,14 @@ static void CL_ParseServerInfo (void)
 	// if server is active, we already began a loading plaque
 	if (!sv.active)
 	{
-		SCR_BeginLoadingPlaque(false);
+		// a demo seek reloads the same map: no loading screen, and keep
+		// the dlcache packs the cached map came from
+		if (!CL_Demo_Seeking())
+			SCR_BeginLoadingPlaque(false);
 		S_StopAllSounds();
 		// prevent dlcache assets from the previous map from interfering with this one
-		FS_UnloadPacks_dlcache();
+		if (!CL_Demo_Seeking())
+			FS_UnloadPacks_dlcache();
 		// free q3 shaders so that any newly downloaded shaders will be active
 		// bones_was_here: we free the q3 shaders later in CL_SignonReply
 		//Mod_FreeQ3Shaders();
@@ -3289,7 +3304,7 @@ static void CL_NetworkTimeReceived(double newtime)
 	cl.opt_inputs_since_update = 0;
 	cl.mtime[1] = cl.mtime[0];
 	cl.mtime[0] = newtime;
-	if (cls.timedemo || cl.mtime[1] == cl.mtime[0] || cls.signon < SIGNONS)
+	if (cls.timedemo || CL_Demo_Seeking() || cl.mtime[1] == cl.mtime[0] || cls.signon < SIGNONS)
 		cl.time = cl.mtime[1] = newtime;
 	else if (cls.demoplayback)
 	{
@@ -3432,6 +3447,10 @@ CL_ParseServerMessage
 =====================
 */
 int parsingerror = false;
+
+/// set while CL_ParseServerMessage parses the private bytes of a multiview
+/// demo PRIV record: only an allowlist of svcs is parsed (CL_MVDemo_PrivAllowed)
+qbool cl_parse_restricted = false;
 void CL_ParseServerMessage(void)
 {
 	int			cmd;
@@ -3811,7 +3830,11 @@ void CL_ParseServerMessage(void)
 					CDAudio_Pause ();
 				else if (bgmvolume.value > 0.0f)
 					CDAudio_Resume ();
-				S_PauseGameSounds (cl.paused);
+				// during demo playback pausedemo and fast playback also pause sounds
+				if (cls.demoplayback)
+					CL_Demo_UpdateSoundState();
+				else
+					S_PauseGameSounds (cl.paused);
 				break;
 			}
 		}
@@ -3838,6 +3861,14 @@ void CL_ParseServerMessage(void)
 //				R_TimeReport("END OF MESSAGE");
 				SHOWNET("END OF MESSAGE");
 				break;		// end of message
+			}
+
+			// multiview demo PRIV payload: only messages a player's own
+			// client may get privately, nothing that changes the connection
+			if (cl_parse_restricted && ((cmd & 128) || !CL_MVDemo_PrivAllowed(cmd)))
+			{
+				Con_DPrintf("mvdemo: svc %i not allowed in PRIV, rest of payload dropped\n", cmd);
+				break;
 			}
 
 			cmdindex = cmdcount & 31;
@@ -3904,7 +3935,17 @@ void CL_ParseServerMessage(void)
 				break;
 
 			case svc_clientdata:
-				CL_ParseClientdata();
+				if (CL_MVDemo_Active())
+				{
+					// multiview demo: the recorder's own stats must not
+					// replace the watched player's
+					int save[MVD_POV_STAT_LIMIT];
+					CL_MVDemo_BaseClientdataBegin(save);
+					CL_ParseClientdata();
+					CL_MVDemo_BaseClientdataEnd(save);
+				}
+				else
+					CL_ParseClientdata();
 				break;
 
 			case svc_version:
@@ -3919,6 +3960,9 @@ void CL_ParseServerMessage(void)
 				break;
 
 			case svc_disconnect:
+				// a demo may pause on its last frame instead
+				if (cls.demoplayback && CL_Demo_End(-1))
+					break;
 				if (cls.demonum != -1)
 					CL_NextDemo();
 				else
@@ -3928,12 +3972,16 @@ void CL_ParseServerMessage(void)
 			case svc_print:
 				cl_readstring_len = MSG_ReadString_len(&cl_message, cl_readstring, sizeof(cl_readstring));
 				temp = cl_readstring;
+				if (cl_demo_suppress_effects)
+					break; // demo seek fast-forward
 				if (CL_ExaminePrintString(temp)) // look for anything interesting like player IP addresses or ping reports
 					CSQC_AddPrintText(temp, cl_readstring_len);	//[515]: csqc
 				break;
 
 			case svc_centerprint:
 				cl_readstring_len = MSG_ReadString_len(&cl_message, cl_readstring, sizeof(cl_readstring));
+				if (cl_demo_suppress_effects)
+					break; // demo seek fast-forward
 				CL_VM_Parse_CenterPrint(cl_readstring, cl_readstring_len);	//[515]: csqc
 				break;
 
@@ -3978,6 +4026,10 @@ void CL_ParseServerMessage(void)
 						}
 					}
 				}
+				// multiview demo PRIV: never commands that change the
+				// connection, the demo or the configuration
+				if (cl_parse_restricted && !CL_MVDemo_PrivStuffAllowed(temp))
+					break;
 				CL_VM_Parse_StuffCmd(temp, cl_readstring_len);	//[515]: csqc
 				break;
 
@@ -3986,10 +4038,18 @@ void CL_ParseServerMessage(void)
 				break;
 
 			case svc_serverinfo:
+				CL_Demo_OnServerinfo();
 				CL_ParseServerInfo ();
 				break;
 
 			case svc_setangle:
+				if (CL_MVDemo_Active())
+				{
+					// multiview demo: the view angles come from the watched player
+					for (i=0 ; i<3 ; i++)
+						MSG_ReadAngle(&cl_message, cls.protocol);
+					break;
+				}
 				for (i=0 ; i<3 ; i++)
 					cl.viewangles[i] = MSG_ReadAngle(&cl_message, cls.protocol);
 				if (!cls.demoplayback)
@@ -4003,9 +4063,16 @@ void CL_ParseServerMessage(void)
 				break;
 
 			case svc_setview:
-				cl.viewentity = (unsigned short)MSG_ReadShort(&cl_message);
-				if (cl.viewentity >= MAX_EDICTS)
+				i = (unsigned short)MSG_ReadShort(&cl_message);
+				if (i >= MAX_EDICTS)
 					Host_Error("svc_setview >= MAX_EDICTS");
+				if (CL_MVDemo_Active())
+				{
+					// multiview demo: the view follows the watched player
+					CL_MVDemo_OnSetview(i);
+					break;
+				}
+				cl.viewentity = i;
 				if (cl.viewentity >= cl.max_entities)
 					CL_ExpandEntities(cl.viewentity);
 				// LadyHavoc: assume first setview recieved is the real player entity
@@ -4142,7 +4209,11 @@ void CL_ParseServerMessage(void)
 					CDAudio_Pause ();
 				else if (bgmvolume.value > 0.0f)
 					CDAudio_Resume ();
-				S_PauseGameSounds (cl.paused);
+				// during demo playback pausedemo and fast playback also pause sounds
+				if (cls.demoplayback)
+					CL_Demo_UpdateSoundState();
+				else
+					S_PauseGameSounds (cl.paused);
 				break;
 
 			case svc_signonnum:
@@ -4166,14 +4237,22 @@ void CL_ParseServerMessage(void)
 				i = MSG_ReadByte(&cl_message);
 				if (i < 0 || i >= MAX_CL_STATS)
 					Host_Error ("svc_updatestat: %i is invalid", i);
-				cl.stats[i] = MSG_ReadLong(&cl_message);
+				{
+					int v = MSG_ReadLong(&cl_message);
+					if (!CL_MVDemo_RedirectStat(i, v))
+						cl.stats[i] = v;
+				}
 				break;
 
 			case svc_updatestatubyte:
 				i = MSG_ReadByte(&cl_message);
 				if (i < 0 || i >= MAX_CL_STATS)
 					Host_Error ("svc_updatestat: %i is invalid", i);
-				cl.stats[i] = MSG_ReadByte(&cl_message);
+				{
+					int v = MSG_ReadByte(&cl_message);
+					if (!CL_MVDemo_RedirectStat(i, v))
+						cl.stats[i] = v;
+				}
 				break;
 
 			case svc_spawnstaticsound:
@@ -4298,7 +4377,7 @@ void CL_ParseServerMessage(void)
 
 	// LadyHavoc: this was at the start of the function before cl_autodemo was
 	// implemented
-	if (cls.demorecording)
+	if (cls.demorecording && !cl_parse_restricted)
 	{
 		CL_WriteDemoMessage (&cl_message);
 //		R_TimeReport("WriteDemo");
@@ -4316,6 +4395,8 @@ void CL_Parse_DumpPacket(void)
 
 void CL_Parse_ErrorCleanUp(void)
 {
+	cl_parse_restricted = false;
+	CL_MVDemo_ParseErrorCleanUp();
 	CL_StopDownload(0, 0);
 	QW_CL_StopUpload_f(cmd_local);
 }

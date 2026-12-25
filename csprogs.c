@@ -246,7 +246,7 @@ void CSQC_UpdateNetworkTimes(double newtime, double oldtime)
 //[515]: set globals before calling R_UpdateView, WEIRD CRAP
 static void CSQC_SetGlobals (double frametime)
 {
-	vec3_t pmove_org;
+	vec3_t pmove_org, pmove_vel;
 	prvm_prog_t *prog = CLVM_prog;
 
 	PRVM_clientglobalfloat(time) = cl.time;
@@ -264,9 +264,14 @@ static void CSQC_SetGlobals (double frametime)
 	// LadyHavoc: Spike says not to do this, but without pmove_org the
 	// CSQC is useless as it can't alter the view origin without
 	// completely replacing it
-	Matrix4x4_OriginFromMatrix(&cl.entities[cl.viewentity].render.matrix, pmove_org);
+	// (multiview demo: the watched player's interpolated origin and velocity)
+	if (!CL_MVDemo_GetViewOrigin(pmove_org, pmove_vel))
+	{
+		Matrix4x4_OriginFromMatrix(&cl.entities[cl.viewentity].render.matrix, pmove_org);
+		VectorCopy(cl.movement_velocity, pmove_vel);
+	}
 	VectorCopy(pmove_org, PRVM_clientglobalvector(pmove_org));
-	VectorCopy(cl.movement_velocity, PRVM_clientglobalvector(pmove_vel));
+	VectorCopy(pmove_vel, PRVM_clientglobalvector(pmove_vel));
 	PRVM_clientglobalfloat(pmove_onground) = cl.onground;
 	PRVM_clientglobalfloat(pmove_inwater) = cl.inwater;
 
@@ -605,6 +610,17 @@ void CL_VM_Parse_StuffCmd(const char *msg, size_t msg_len)
 {
 	prvm_prog_t *prog = CLVM_prog;
 	int restorevm_tempstringsbuf_cursize;
+
+	// multiview demo PRIV (private bytes of the watched player): never
+	// executed by the engine; csqc_* would rewrite the progs crc/size
+	if (cl_parse_restricted)
+	{
+		if (!strncmp(msg, "csqc", 4) || !prog->loaded || !PRVM_clientfunction(CSQC_Parse_StuffCmd))
+		{
+			Con_DPrintf("mvdemo: private stufftext dropped\n");
+			return;
+		}
+	}
 
 	if(msg[0] == 'c')
 	if(msg[1] == 's')
@@ -977,6 +993,8 @@ qbool MakeDownloadPacket(const char *filename, unsigned char *data, size_t len, 
 }
 
 extern cvar_t csqc_usedemoprogs;
+static int csqc_seek_max_edicts; // max_edicts of the VM a demo seek shut down
+
 void CL_VM_Init (void)
 {
 	prvm_prog_t *prog = CLVM_prog;
@@ -1057,6 +1075,9 @@ void CL_VM_Init (void)
 	prog->name = "client";
 	prog->num_edicts = 1;
 	prog->max_edicts = 512;
+	if (csqc_seek_max_edicts > prog->max_edicts && CL_Demo_Seeking())
+		prog->max_edicts = csqc_seek_max_edicts;
+	csqc_seek_max_edicts = 0;
 	prog->limit_edicts = CL_MAX_EDICTS;
 	prog->reserved_edicts = 0;
 	prog->edictprivate_size = sizeof(edict_engineprivate_t);
@@ -1132,6 +1153,8 @@ void CL_VM_Init (void)
 	PRVM_clientedictstring(prog->edicts, model) = PRVM_SetEngineString(prog, cl.worldmodel->name);
 
 	// call the prog init if it exists
+	if (CL_Demo_Seeking())
+		Con_DPrintf("CL_VM_Init: during a demo seek, cl_demo_seeking %s\n", Cvar_VariableString(&cvars_all, "cl_demo_seeking", CF_CLIENT));
 	if (PRVM_clientfunction(CSQC_Init))
 	{
 		PRVM_G_FLOAT(OFS_PARM0) = 1.0f; // CSQC_SIMPLE engines always pass 0, FTE always passes 1
@@ -1165,6 +1188,9 @@ void CL_VM_ShutDown (void)
 		if (PRVM_clientfunction(CSQC_Shutdown))
 			prog->ExecuteProgram(prog, PRVM_clientfunction(CSQC_Shutdown), "QC function CSQC_Shutdown is missing");
 	}
+	// a demo seek restarts the same csprogs on the same map: the new VM
+	// starts with this VM's edict space (CL_VM_Init) instead of growing to it
+	csqc_seek_max_edicts = prog->loaded && CL_Demo_Seeking() ? prog->max_edicts : 0;
 	PRVM_Prog_Reset(prog);
 	Con_DPrint("CSQC ^1unloaded\n");
 }

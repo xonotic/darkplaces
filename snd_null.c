@@ -81,6 +81,11 @@ void S_PauseGameSounds (qbool toggle)
 {
 }
 
+void S_GameChannelStats (int *active, int *looping, int *paused)
+{
+	*active = *looping = *paused = 0;
+}
+
 void S_SetChannelVolume (unsigned int ch_ind, float fvol)
 {
 }

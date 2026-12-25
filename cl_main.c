@@ -202,8 +202,11 @@ void CL_ClearState(void)
 		VectorSet(cl.playercrouchmaxs, 16, 16, 24);
 	}
 
-	// disable until we get textures for it
-	R_ResetSkyBox();
+	// disable until we get textures for it; a demo seek reloads the same map,
+	// so the skybox is kept (CL_ParseEntityLump reloads it only if the name
+	// changed), which saves decoding the six images on every seek
+	if (!CL_Demo_Seeking())
+		R_ResetSkyBox();
 
 	ent = &cl.entities[0];
 	// entire entity array was cleared, so just fill in a few fields
@@ -854,6 +857,9 @@ void CL_AllocLightFlash(entity_render_t *ent, matrix4x4_t *matrix, float radius,
 	int i;
 	dlight_t *dl;
 
+	if (cl_demo_suppress_effects)
+		return; // demo seek fast-forward
+
 // then look for anything else
 	dl = cl.dlights;
 	for (i = 0;i < cl.max_dlights;i++, dl++)
@@ -1168,7 +1174,7 @@ static void CL_UpdateNetworkEntity(entity_t *e, int recursionlimit, qbool interp
 	// also don't use the predicted location if fixangle was set on both of
 	// the most recent server messages, as that cause means you are spectating
 	// someone or watching a cutscene of some sort
-	if (cl_nolerp.integer || cls.timedemo)
+	if (cl_nolerp.integer || cls.timedemo || CL_Demo_Seeking())
 		interpolate = false;
 
 	if (e == cl.entities + cl.playerentity && cl.movement_predicted && (!cl.fixangle[1] || !cl.fixangle[0]))
@@ -1305,6 +1311,9 @@ static void CL_UpdateNetworkEntity(entity_t *e, int recursionlimit, qbool interp
 	// player model is only shown with chase_active on
 	if (e->state_current.number == cl.viewentity)
 		e->render.flags |= RENDER_EXTERIORMODEL;
+	// multiview demo: models the watched player sees only from outside
+	if (CL_MVDemo_EntityVisibility(e->state_current.number) == 2)
+		e->render.flags |= RENDER_EXTERIORMODEL;
 	// either fullbright or lit
 	if(!r_fullbright.integer)
 	{
@@ -1438,7 +1447,7 @@ void CL_UpdateViewEntities(void)
 		if (cl.entities_active[i])
 		{
 			entity_t *ent = cl.entities + i;
-			if ((ent->render.flags & RENDER_VIEWMODEL) || ent->state_current.tagentity)
+			if (((ent->render.flags & RENDER_VIEWMODEL) || ent->state_current.tagentity) && CL_MVDemo_EntityVisibility(i) != 1)
 				CL_UpdateNetworkEntity(ent, 32, true);
 		}
 	}
@@ -1491,6 +1500,9 @@ static void CL_UpdateNetworkEntities(void)
 			ent = cl.entities + i;
 			if (ent->state_current.active)
 			{
+				// multiview demo: private to another player than the watched one
+				if (CL_MVDemo_EntityVisibility(i) == 1)
+					continue;
 				CL_UpdateNetworkEntity(ent, 32, true);
 				// view models should never create light/trails
 				if (!(ent->render.flags & RENDER_VIEWMODEL))
@@ -1779,7 +1791,11 @@ static void CL_RelinkNetworkEntities(void)
 		{
 			ent = cl.entities + i;
 			if (ent->state_current.active)
-				CL_LinkNetworkEntity(ent);
+			{
+				// multiview demo: private to another player than the watched one
+				if (CL_MVDemo_EntityVisibility(i) != 1)
+					CL_LinkNetworkEntity(ent);
+			}
 			else
 				cl.entities_active[i] = false;
 		}
@@ -1994,6 +2010,10 @@ static void CL_RelinkQWNails(void)
 static void CL_LerpPlayer(float frac)
 {
 	int i;
+
+	// multiview demo: the view comes from the watched player
+	if (CL_MVDemo_LerpPlayer())
+		return;
 
 	cl.viewzoom = cl.mviewzoom[1] + frac * (cl.mviewzoom[0] - cl.mviewzoom[1]);
 	for (i = 0;i < 3;i++)
@@ -2859,6 +2879,9 @@ double CL_Frame (double time)
 		if (cls.demoplayback)
 		{
 			clframetime *= host_timescale.value;
+			// demo playback speed (timedemo runs unpaced anyway)
+			if (!cls.timedemo)
+				clframetime *= cl_demo_speed.value;
 			// if demo playback is paused, don't advance time at all
 			if (cls.demopaused)
 				clframetime = 0;
@@ -2894,6 +2917,7 @@ double CL_Frame (double time)
 
 		// read a new frame from a demo if needed
 		CL_ReadDemoMessage();
+		CL_Demo_Frame();
 		R_TimeReport("clientnetwork");
 
 		// now that packets have been read, send input to server
