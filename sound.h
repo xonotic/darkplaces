@@ -102,6 +102,8 @@ void S_StopSound (int entnum, int entchannel);
 void S_StopAllSounds (void);
 void S_StopAllSounds_f(struct cmd_state_s *cmd);
 void S_PauseGameSounds (qbool toggle);
+/// game (non-local) channels playing a sound: total, looping, paused (demo playback tests)
+void S_GameChannelStats (int *active, int *looping, int *paused);
 
 void S_StopChannel (unsigned int channel_ind, qbool lockmutex, qbool freesfx);
 qbool S_SetChannelFlag (unsigned int ch_ind, unsigned int flag, qbool value);

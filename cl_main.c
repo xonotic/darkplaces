@@ -202,8 +202,11 @@ void CL_ClearState(void)
 		VectorSet(cl.playercrouchmaxs, 16, 16, 24);
 	}
 
-	// disable until we get textures for it
-	R_ResetSkyBox();
+	// disable until we get textures for it; a demo seek reloads the same map,
+	// so the skybox is kept (CL_ParseEntityLump reloads it only if the name
+	// changed), which saves decoding the six images on every seek
+	if (!CL_Demo_Seeking())
+		R_ResetSkyBox();
 
 	ent = &cl.entities[0];
 	// entire entity array was cleared, so just fill in a few fields
@@ -854,6 +857,9 @@ void CL_AllocLightFlash(entity_render_t *ent, matrix4x4_t *matrix, float radius,
 	int i;
 	dlight_t *dl;
 
+	if (cl_demo_suppress_effects)
+		return; // demo seek fast-forward
+
 // then look for anything else
 	dl = cl.dlights;
 	for (i = 0;i < cl.max_dlights;i++, dl++)
@@ -1168,7 +1174,7 @@ static void CL_UpdateNetworkEntity(entity_t *e, int recursionlimit, qbool interp
 	// also don't use the predicted location if fixangle was set on both of
 	// the most recent server messages, as that cause means you are spectating
 	// someone or watching a cutscene of some sort
-	if (cl_nolerp.integer || cls.timedemo)
+	if (cl_nolerp.integer || cls.timedemo || CL_Demo_Seeking())
 		interpolate = false;
 
 	if (e == cl.entities + cl.playerentity && cl.movement_predicted && (!cl.fixangle[1] || !cl.fixangle[0]))
@@ -2859,6 +2865,9 @@ double CL_Frame (double time)
 		if (cls.demoplayback)
 		{
 			clframetime *= host_timescale.value;
+			// demo playback speed (timedemo runs unpaced anyway)
+			if (!cls.timedemo)
+				clframetime *= cl_demo_speed.value;
 			// if demo playback is paused, don't advance time at all
 			if (cls.demopaused)
 				clframetime = 0;
@@ -2894,6 +2903,7 @@ double CL_Frame (double time)
 
 		// read a new frame from a demo if needed
 		CL_ReadDemoMessage();
+		CL_Demo_Frame();
 		R_TimeReport("clientnetwork");
 
 		// now that packets have been read, send input to server

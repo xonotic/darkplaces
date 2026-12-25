@@ -9507,7 +9507,7 @@ void R_DecalSystem_SplatEntities(const vec3_t worldorigin, const vec3_t worldnor
 {
 	r_decalsystem_splatqueue_t *queue;
 
-	if (r_decalsystem_numqueued == MAX_DECALSYSTEM_QUEUE)
+	if (r_decalsystem_numqueued == MAX_DECALSYSTEM_QUEUE || cl_demo_suppress_effects)
 		return;
 
 	queue = &r_decalsystem_queue[r_decalsystem_numqueued++];
