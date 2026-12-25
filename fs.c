@@ -3747,6 +3747,73 @@ qbool FS_SysFileExists (const char *path)
 	return FS_SysFileType (path) != FS_FILETYPE_NONE;
 }
 
+/// rename a file outside the packages (absolute paths); false on failure
+qbool FS_SysRename (const char *from, const char *to)
+{
+#ifdef WIN32
+	WPATHDEF(fromw);
+	WPATHDEF(tow);
+
+	// WIDE writes up to strlen + 1 wchars
+	if (strlen(from) >= MAX_OSWPATH || strlen(to) >= MAX_OSWPATH)
+		return false;
+	WIDE(from, fromw);
+	WIDE(to, tow);
+	return _wrename(fromw, tow) == 0;
+#else
+	return rename(from, to) == 0;
+#endif
+}
+
+/// modification time (seconds since the epoch) of a file outside the packages
+/// (absolute path), without following a final symbolic link; *isregular is
+/// false for directories, symbolic links, Windows reparse points (junctions,
+/// symlinks), devices etc.; false if the path does not exist
+qbool FS_SysFileInfo (const char *path, double *mtime, qbool *isregular)
+{
+#ifdef WIN32
+	WPATHDEF(pathw);
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	unsigned long long t;
+
+	// WIDE writes up to strlen + 1 wchars
+	if (strlen(path) >= MAX_OSWPATH)
+		return false;
+	WIDE(path, pathw);
+	if (!GetFileAttributesExW(pathw, GetFileExInfoStandard, &data))
+		return false;
+	t = ((unsigned long long)data.ftLastWriteTime.dwHighDateTime << 32) | data.ftLastWriteTime.dwLowDateTime;
+	// FILETIME counts 100 ns units since 1601-01-01
+	*mtime = ((double)t - 116444736000000000.0) / 10000000.0;
+	*isregular = !(data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE));
+	return true;
+#else
+	struct stat buf;
+
+	if (lstat(path, &buf) == -1)
+		return false;
+	*mtime = (double)buf.st_mtime;
+	*isregular = S_ISREG(buf.st_mode) != 0;
+	return true;
+#endif
+}
+
+/// delete a file outside the packages (absolute path); false on failure
+qbool FS_SysRemove (const char *path)
+{
+#ifdef WIN32
+	WPATHDEF(pathw);
+
+	// WIDE writes up to strlen + 1 wchars
+	if (strlen(path) >= MAX_OSWPATH)
+		return false;
+	WIDE(path, pathw);
+	return _wremove(pathw) == 0;
+#else
+	return remove(path) == 0;
+#endif
+}
+
 /*
 ===========
 FS_Search

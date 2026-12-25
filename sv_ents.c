@@ -343,13 +343,16 @@ void SV_WriteEntitiesToClient(client_t *client, prvm_edict_t *clent, sizebuf_t *
 	prvm_edict_t *camera;
 	qbool success;
 	vec3_t eye;
+	qbool pseudo = client->mvdemo_pseudoclient;
 
 	// if there isn't enough space to accomplish anything, skip it
 	if (msg->cursize + 25 > maxsize)
 		return;
 
 	sv.writeentitiestoclient_msg = msg;
-	sv.writeentitiestoclient_clientnumber = client - svs.clients;
+	sv.writeentitiestoclient_client = client;
+	sv.writeentitiestoclient_recorder = pseudo;
+	sv.writeentitiestoclient_clientnumber = pseudo ? -1 : client - svs.clients;
 
 	sv.writeentitiestoclient_stats_culled_pvs = 0;
 	sv.writeentitiestoclient_stats_culled_trace = 0;
@@ -359,39 +362,46 @@ void SV_WriteEntitiesToClient(client_t *client, prvm_edict_t *clent, sizebuf_t *
 
 	// get eye location
 	sv.writeentitiestoclient_cliententitynumber = PRVM_EDICT_TO_PROG(clent); // LadyHavoc: for comparison purposes
-	camera = PRVM_EDICT_NUM( client->clientcamera );
-	VectorAdd(PRVM_serveredictvector(camera, origin), PRVM_serveredictvector(clent, view_ofs), eye);
-	// get the PVS values for the eye location, later FatPVS calls will merge
-	if (sv.worldmodel && sv.worldmodel->brush.FatPVS)
-		sv.worldmodel->brush.FatPVS(sv.worldmodel, eye, 8, &sv.writeentitiestoclient_pvs, sv_mempool, false);
-	else
-		sv.writeentitiestoclient_pvs = NULL;
-
-	// add the eye to a list for SV_CanSeeBox tests
-	VectorCopy(eye, sv.writeentitiestoclient_eyes[sv.writeentitiestoclient_numeyes]);
-	sv.writeentitiestoclient_numeyes++;
-
-	// calculate predicted eye origin for SV_CanSeeBox tests
-	if (sv_cullentities_trace_prediction.integer)
+	// the multiview demo recorder gets no PVS, no eyes and no camera eyes
+	// (those index svs.clients and may run QC); sv.writeentitiestoclient_pvs
+	// is an owned buffer reused by FatPVS, so it is left alone, the recorder
+	// flag bypasses the PVS and trace tests instead
+	if (!pseudo)
 	{
-		vec_t predtime = bound(0, host_client->ping, sv_cullentities_trace_prediction_time.value);
-		vec3_t predeye;
-		VectorMA(eye, predtime, PRVM_serveredictvector(camera, velocity), predeye);
-		if (SV_CanSeeBox(1, 0, 0, 0, eye, predeye, predeye))
+		camera = PRVM_EDICT_NUM( client->clientcamera );
+		VectorAdd(PRVM_serveredictvector(camera, origin), PRVM_serveredictvector(clent, view_ofs), eye);
+		// get the PVS values for the eye location, later FatPVS calls will merge
+		if (sv.worldmodel && sv.worldmodel->brush.FatPVS)
+			sv.worldmodel->brush.FatPVS(sv.worldmodel, eye, 8, &sv.writeentitiestoclient_pvs, sv_mempool, false);
+		else
+			sv.writeentitiestoclient_pvs = NULL;
+
+		// add the eye to a list for SV_CanSeeBox tests
+		VectorCopy(eye, sv.writeentitiestoclient_eyes[sv.writeentitiestoclient_numeyes]);
+		sv.writeentitiestoclient_numeyes++;
+
+		// calculate predicted eye origin for SV_CanSeeBox tests
+		if (sv_cullentities_trace_prediction.integer)
 		{
-			VectorCopy(predeye, sv.writeentitiestoclient_eyes[sv.writeentitiestoclient_numeyes]);
-			sv.writeentitiestoclient_numeyes++;
+			vec_t predtime = bound(0, host_client->ping, sv_cullentities_trace_prediction_time.value);
+			vec3_t predeye;
+			VectorMA(eye, predtime, PRVM_serveredictvector(camera, velocity), predeye);
+			if (SV_CanSeeBox(1, 0, 0, 0, eye, predeye, predeye))
+			{
+				VectorCopy(predeye, sv.writeentitiestoclient_eyes[sv.writeentitiestoclient_numeyes]);
+				sv.writeentitiestoclient_numeyes++;
+			}
+			//if (!sv.writeentitiestoclient_useprediction)
+			//	Con_DPrintf("Trying to walk into solid in a pingtime... not predicting for culling\n");
 		}
-		//if (!sv.writeentitiestoclient_useprediction)
-		//	Con_DPrintf("Trying to walk into solid in a pingtime... not predicting for culling\n");
+
+		SV_AddCameraEyes();
+
+		// build PVS from the new eyes
+		if (sv.worldmodel && sv.worldmodel->brush.FatPVS)
+			for(i = 1; i < sv.writeentitiestoclient_numeyes; ++i)
+				sv.worldmodel->brush.FatPVS(sv.worldmodel, sv.writeentitiestoclient_eyes[i], 8, &sv.writeentitiestoclient_pvs, sv_mempool, sv.writeentitiestoclient_pvs != NULL);
 	}
-
-	SV_AddCameraEyes();
-
-	// build PVS from the new eyes
-	if (sv.worldmodel && sv.worldmodel->brush.FatPVS)
-		for(i = 1; i < sv.writeentitiestoclient_numeyes; ++i)
-			sv.worldmodel->brush.FatPVS(sv.worldmodel, sv.writeentitiestoclient_eyes[i], 8, &sv.writeentitiestoclient_pvs, sv_mempool, sv.writeentitiestoclient_pvs != NULL);
 
 	sv.sententitiesmark++;
 
@@ -444,7 +454,7 @@ void SV_WriteEntitiesToClient(client_t *client, prvm_edict_t *clent, sizebuf_t *
 	client->lastmovesequence = client->movesequence;
 
 	if (client->entitydatabase5)
-		success = EntityFrame5_WriteFrame(msg, maxsize, client->entitydatabase5, numsendstates, sv.writeentitiestoclient_sendstates, client - svs.clients + 1, client->movesequence, need_empty);
+		success = EntityFrame5_WriteFrame(msg, maxsize, client->entitydatabase5, numsendstates, sv.writeentitiestoclient_sendstates, PRVM_NUM_FOR_EDICT(clent), client->movesequence, need_empty);
 	else if (client->entitydatabase4)
 	{
 		success = EntityFrame4_WriteFrame(msg, maxsize, client->entitydatabase4, numsendstates, sv.writeentitiestoclient_sendstates);

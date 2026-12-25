@@ -307,7 +307,7 @@ trace_t CL_TracePoint(const vec3_t start, int type, prvm_edict_t *passedict, int
 		if(IS_OLDNEXUIZ_DERIVED(gamemode))
 		{
 			// don't hit network players, if we are a nonsolid player
-			if(cl.scores[cl.playerentity-1].frags == -666 || cl.scores[cl.playerentity-1].frags == -616)
+			if(cl.playerentity >= 1 && (cl.scores[cl.playerentity-1].frags == -666 || cl.scores[cl.playerentity-1].frags == -616))
 				goto skipnetworkplayers;
 		}
 
@@ -531,7 +531,7 @@ trace_t CL_TraceLine(const vec3_t start, const vec3_t end, int type, prvm_edict_
 		if(IS_OLDNEXUIZ_DERIVED(gamemode))
 		{
 			// don't hit network players, if we are a nonsolid player
-			if(cl.scores[cl.playerentity-1].frags == -666 || cl.scores[cl.playerentity-1].frags == -616)
+			if(cl.playerentity >= 1 && (cl.scores[cl.playerentity-1].frags == -666 || cl.scores[cl.playerentity-1].frags == -616))
 				goto skipnetworkplayers;
 		}
 
@@ -782,7 +782,7 @@ trace_t CL_TraceBox(const vec3_t start, const vec3_t mins, const vec3_t maxs, co
 		if(IS_OLDNEXUIZ_DERIVED(gamemode))
 		{
 			// don't hit network players, if we are a nonsolid player
-			if(cl.scores[cl.playerentity-1].frags == -666 || cl.scores[cl.playerentity-1].frags == -616)
+			if(cl.playerentity >= 1 && (cl.scores[cl.playerentity-1].frags == -666 || cl.scores[cl.playerentity-1].frags == -616))
 				goto skipnetworkplayers;
 		}
 
