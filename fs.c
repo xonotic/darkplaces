@@ -3747,6 +3747,24 @@ qbool FS_SysFileExists (const char *path)
 	return FS_SysFileType (path) != FS_FILETYPE_NONE;
 }
 
+/// rename a file outside the packages (absolute paths); false on failure
+qbool FS_SysRename (const char *from, const char *to)
+{
+#ifdef WIN32
+	WPATHDEF(fromw);
+	WPATHDEF(tow);
+
+	// WIDE writes up to strlen + 1 wchars
+	if (strlen(from) >= MAX_OSWPATH || strlen(to) >= MAX_OSWPATH)
+		return false;
+	WIDE(from, fromw);
+	WIDE(to, tow);
+	return _wrename(fromw, tow) == 0;
+#else
+	return rename(from, to) == 0;
+#endif
+}
+
 /*
 ===========
 FS_Search

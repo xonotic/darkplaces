@@ -150,6 +150,10 @@ typedef struct server_s
 	int writeentitiestoclient_cliententitynumber;
 	int writeentitiestoclient_clientnumber;
 	sizebuf_t *writeentitiestoclient_msg;
+	/// client whose entity frame is being built (real client or multiview demo pseudo client)
+	struct client_s *writeentitiestoclient_client;
+	/// true while a multiview demo recorder/keyframe frame is being built
+	qbool writeentitiestoclient_recorder;
 	vec3_t writeentitiestoclient_eyes[MAX_CLIENTNETWORKEYES];
 	int writeentitiestoclient_numeyes;
 	unsigned char *writeentitiestoclient_pvs;
@@ -303,6 +307,9 @@ typedef struct client_s
 	// last sent move sequence
 	// if the move sequence changed, an empty entity frame is sent
 	unsigned int lastmovesequence;
+
+	/// true for the multiview demo recorder and keyframe pseudo clients (never in svs.clients)
+	qbool mvdemo_pseudoclient;
 } client_t;
 
 
@@ -584,6 +591,8 @@ int SV_PointSuperContents(const vec3_t point);
 
 void SV_FlushBroadcastMessages(void);
 void SV_WriteClientdataToMessage (client_t *client, prvm_edict_t *ent, sizebuf_t *msg, int *stats);
+void SV_ComputeClientdata(prvm_edict_t *ent, char *weaponmodel, int *weaponmodelindex, qbool allowprecache, int *stats, int *bits, vec3_t punchvector);
+void SV_WriteClientdataPayload(sizebuf_t *msg, prvm_edict_t *ent, const int *stats, int bits, const vec3_t punchvector);
 
 void VM_SV_MoveToGoal(prvm_prog_t *prog);
 

@@ -1,6 +1,7 @@
 #include "quakedef.h"
 
 #include "prvm_cmds.h"
+#include "sv_mvdemo.h"
 #include "jpeg.h"
 
 //============================================================================
@@ -179,6 +180,8 @@ const char *vm_sv_extensions[] = {
 "DP_SV_ENTITYCONTENTSTRANSITION",
 "DP_SV_MODELFLAGS_AS_EFFECTS",
 "DP_SV_MOVETYPESTEP_LANDEVENT",
+"DP_SV_MVDEMO",
+"DP_SV_MVDEMO_TEE",
 "DP_SV_NETADDRESS",
 "DP_SV_NODRAWTOCLIENT",
 "DP_SV_ONENTITYNOSPAWNFUNCTION",
@@ -362,6 +365,47 @@ static void VM_SV_setmodel(prvm_prog_t *prog)
 		SetMinMaxSize(prog, e, vec3_origin, vec3_origin, true);
 }
 
+// builds [svc][string] for the multiview demo recorder; returns the length
+static int VM_SV_MVDemoString(unsigned char *data, int maxsize, int svc, const char *string)
+{
+	sizebuf_t buf;
+	memset(&buf, 0, sizeof(buf));
+	buf.data = data;
+	buf.maxsize = maxsize;
+	buf.allowoverflow = true;
+	MSG_WriteByte(&buf, svc);
+	MSG_WriteString(&buf, string);
+	return buf.overflowed ? 0 : buf.cursize;
+}
+
+// sends [svc][string] to the multiview demo recorder entity
+static void VM_SV_MVDemoRecorderString(int svc, const char *string)
+{
+	unsigned char data[VM_TEMPSTRING_MAXSIZE + 2];
+	int len = VM_SV_MVDemoString(data, sizeof(data), svc, string);
+	if (len)
+		SV_MVDemo_RecorderAppend(data, len);
+}
+
+// copies [svc][string] to one player's multiview demo private stream unless
+// the tee mode says otherwise; returns true if the live write must be skipped
+// (tee mode 2, private copy only)
+static qbool VM_SV_MVDemoPrivString(int entnum, int svc, const char *string)
+{
+	unsigned char data[VM_TEMPSTRING_MAXSIZE + 2];
+	int mode, len;
+	if (!sv_mvdemo_client)
+		return false;
+	mode = SV_MVDemo_TeeMode();
+	if (mode != 1)
+	{
+		len = VM_SV_MVDemoString(data, sizeof(data), svc, string);
+		if (len)
+			SV_MVDemo_PrivAppend(entnum - 1, data, len);
+	}
+	return mode == 2;
+}
+
 /*
 =================
 VM_SV_sprint
@@ -389,11 +433,21 @@ static void VM_SV_sprint(prvm_prog_t *prog)
 		return;
 	}
 
+	if (sv_mvdemo_recorder_entnum && entnum == sv_mvdemo_recorder_entnum)
+	{
+		VM_SV_MVDemoRecorderString(svc_print, string);
+		return;
+	}
+
 	if (entnum < 1 || entnum > svs.maxclients || !svs.clients[entnum-1].active)
 	{
 		VM_Warning(prog, "tried to centerprint to a non-client\n");
 		return;
 	}
+
+	// multiview demo: private copy (bots included)
+	if (VM_SV_MVDemoPrivString(entnum, svc_print, string))
+		return;
 
 	client = svs.clients + entnum-1;
 	if (!client->netconnection)
@@ -421,7 +475,15 @@ static void VM_SV_centerprint(prvm_prog_t *prog)
 
 	VM_SAFEPARMCOUNTRANGE(2, 8, VM_SV_centerprint);
 
+	VM_VarString(prog, 1, string, sizeof(string));
+
 	entnum = PRVM_G_EDICTNUM(OFS_PARM0);
+
+	if (sv_mvdemo_recorder_entnum && entnum == sv_mvdemo_recorder_entnum)
+	{
+		VM_SV_MVDemoRecorderString(svc_centerprint, string);
+		return;
+	}
 
 	if (entnum < 1 || entnum > svs.maxclients || !svs.clients[entnum-1].active)
 	{
@@ -429,11 +491,14 @@ static void VM_SV_centerprint(prvm_prog_t *prog)
 		return;
 	}
 
+	// multiview demo: private copy (bots included)
+	if (VM_SV_MVDemoPrivString(entnum, svc_centerprint, string))
+		return;
+
 	client = svs.clients + entnum-1;
 	if (!client->netconnection)
 		return;
 
-	VM_VarString(prog, 1, string, sizeof(string));
 	MSG_WriteChar(&client->netconnection->message,svc_centerprint);
 	MSG_WriteString(&client->netconnection->message, string);
 }
@@ -966,6 +1031,12 @@ static void VM_SV_stuffcmd(prvm_prog_t *prog)
 	VM_SAFEPARMCOUNTRANGE(2, 8, VM_SV_stuffcmd);
 
 	entnum = PRVM_G_EDICTNUM(OFS_PARM0);
+	if (sv_mvdemo_recorder_entnum && entnum == sv_mvdemo_recorder_entnum)
+	{
+		VM_VarString(prog, 1, string, sizeof(string));
+		VM_SV_MVDemoRecorderString(svc_stufftext, string);
+		return;
+	}
 	if (entnum < 1 || entnum > svs.maxclients || !svs.clients[entnum-1].active)
 	{
 		VM_Warning(prog, "Can't stuffcmd to a non-client\n");
@@ -973,6 +1044,10 @@ static void VM_SV_stuffcmd(prvm_prog_t *prog)
 	}
 
 	VM_VarString(prog, 1, string, sizeof(string));
+
+	// multiview demo: private copy (bots included)
+	if (VM_SV_MVDemoPrivString(entnum, svc_stufftext, string))
+		return;
 
 	old = host_client;
 	host_client = svs.clients + entnum-1;
@@ -1314,6 +1389,22 @@ static void VM_SV_lightstyle(prvm_prog_t *prog)
 			MSG_WriteString (&client->netconnection->message, val);
 		}
 	}
+
+	// and to the multiview demo recorder's reliable stream
+	if (sv_mvdemo_client)
+	{
+		unsigned char data[2 + MAX_QPATH + 1];
+		sizebuf_t buf;
+		memset(&buf, 0, sizeof(buf));
+		buf.data = data;
+		buf.maxsize = sizeof(data);
+		buf.allowoverflow = true;
+		MSG_WriteChar(&buf, svc_lightstyle);
+		MSG_WriteChar(&buf, style);
+		MSG_WriteString(&buf, val);
+		if (!buf.overflowed)
+			SV_MVDemo_GlobalReliable(buf.data, buf.cursize);
+	}
 }
 
 /*
@@ -1453,12 +1544,18 @@ MESSAGE WRITING
 #define	MSG_INIT		3		// write to the init string
 #define	MSG_ENTITY		5
 
+// multiview demo private tee of the current Write* builtin, set by WriteDest
+static int sv_mvdemo_tee_slot = -1;     // slot whose private stream gets a copy, or -1
+static qbool sv_mvdemo_tee_scratch;     // dest is the tee mode 2 scratch buffer: copy, then empty it
+
 static sizebuf_t *WriteDest(prvm_prog_t *prog)
 {
 	int		entnum;
 	int		dest;
 	prvm_edict_t	*ent;
 
+	sv_mvdemo_tee_slot = -1;
+	sv_mvdemo_tee_scratch = false;
 	dest = (int)PRVM_G_FLOAT(OFS_PARM0);
 	switch (dest)
 	{
@@ -1468,6 +1565,25 @@ static sizebuf_t *WriteDest(prvm_prog_t *prog)
 	case MSG_ONE:
 		ent = PRVM_PROG_TO_EDICT(PRVM_serverglobaledict(msg_entity));
 		entnum = PRVM_NUM_FOR_EDICT(ent);
+		// the multiview demo recorder entity has its own reliable stream
+		if (sv_mvdemo_recorder_entnum && entnum == sv_mvdemo_recorder_entnum)
+			return SV_MVDemo_RecorderReliable();
+		// multiview demo private copy of a message to one player
+		if (sv_mvdemo_client && entnum >= 1 && entnum <= svs.maxclients && svs.clients[entnum-1].active)
+		{
+			int mode = SV_MVDemo_TeeMode();
+			if (mode == 2)
+			{
+				// private copy only: nothing is sent live (no bot fallback either)
+				sv_mvdemo_tee_slot = entnum - 1;
+				sv_mvdemo_tee_scratch = true;
+				return SV_MVDemo_PrivScratch();
+			}
+			// a bot's MSG_ONE already reaches the base stream through the
+			// sv.reliable_datagram fallback below, so no private copy
+			if (mode == 0 && svs.clients[entnum-1].netconnection)
+				sv_mvdemo_tee_slot = entnum - 1;
+		}
 		if (entnum < 1 || entnum > svs.maxclients)
 		{
 			VM_Warning(prog, "WriteDest: tried to write to non-client\n");
@@ -1501,59 +1617,87 @@ static sizebuf_t *WriteDest(prvm_prog_t *prog)
 	//return NULL;
 }
 
+// multiview demo: copy the bytes a Write* builtin appended to its
+// destination into the private stream chosen by WriteDest. Nothing is copied
+// if the destination was or became overflowed (SZ_GetSpace clears the buffer
+// on overflow, so the appended range would be garbage).
+#define MVD_TEE_BEGIN(dest) int mvd_start_ = (dest)->cursize; qbool mvd_ovf_ = (dest)->overflowed
+#define MVD_TEE_END(dest) \
+	if (sv_mvdemo_tee_slot >= 0 && !mvd_ovf_ && !(dest)->overflowed && (dest)->cursize > mvd_start_) \
+		SV_MVDemo_PrivAppend(sv_mvdemo_tee_slot, (dest)->data + mvd_start_, (dest)->cursize - mvd_start_); \
+	if (sv_mvdemo_tee_scratch) { SZ_Clear(dest); (dest)->overflowed = false; }
+
 static void VM_SV_WriteByte(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteByte);
-	MSG_WriteByte (WriteDest(prog), (int)PRVM_G_FLOAT(OFS_PARM1));
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteByte (dest, (int)PRVM_G_FLOAT(OFS_PARM1)); MVD_TEE_END(dest); }
 }
 
 static void VM_SV_WriteChar(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteChar);
-	MSG_WriteChar (WriteDest(prog), (int)PRVM_G_FLOAT(OFS_PARM1));
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteChar (dest, (int)PRVM_G_FLOAT(OFS_PARM1)); MVD_TEE_END(dest); }
 }
 
 static void VM_SV_WriteShort(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteShort);
-	MSG_WriteShort (WriteDest(prog), (int)PRVM_G_FLOAT(OFS_PARM1));
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteShort (dest, (int)PRVM_G_FLOAT(OFS_PARM1)); MVD_TEE_END(dest); }
 }
 
 static void VM_SV_WriteLong(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteLong);
-	MSG_WriteLong (WriteDest(prog), (int)PRVM_G_FLOAT(OFS_PARM1));
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteLong (dest, (int)PRVM_G_FLOAT(OFS_PARM1)); MVD_TEE_END(dest); }
 }
 
 static void VM_SV_WriteAngle(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteAngle);
-	MSG_WriteAngle (WriteDest(prog), PRVM_G_FLOAT(OFS_PARM1), sv.protocol);
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteAngle (dest, PRVM_G_FLOAT(OFS_PARM1), sv.protocol); MVD_TEE_END(dest); }
 }
 
 static void VM_SV_WriteCoord(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteCoord);
-	MSG_WriteCoord (WriteDest(prog), PRVM_G_FLOAT(OFS_PARM1), sv.protocol);
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteCoord (dest, PRVM_G_FLOAT(OFS_PARM1), sv.protocol); MVD_TEE_END(dest); }
 }
 
 static void VM_SV_WriteString(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteString);
-	MSG_WriteString (WriteDest(prog), PRVM_G_STRING(OFS_PARM1));
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteString (dest, PRVM_G_STRING(OFS_PARM1)); MVD_TEE_END(dest); }
 }
 
 static void VM_SV_WriteUnterminatedString(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteUnterminatedString);
-	MSG_WriteUnterminatedString (WriteDest(prog), PRVM_G_STRING(OFS_PARM1));
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteUnterminatedString (dest, PRVM_G_STRING(OFS_PARM1)); MVD_TEE_END(dest); }
 }
 
 
 static void VM_SV_WriteEntity(prvm_prog_t *prog)
 {
+	sizebuf_t *dest;
 	VM_SAFEPARMCOUNT(2, VM_SV_WriteEntity);
-	MSG_WriteShort (WriteDest(prog), PRVM_G_EDICTNUM(OFS_PARM1));
+	dest = WriteDest(prog);
+	{ MVD_TEE_BEGIN(dest); MSG_WriteShort (dest, PRVM_G_EDICTNUM(OFS_PARM1)); MVD_TEE_END(dest); }
 }
 
 // writes a picture as at most size bytes of data
@@ -1567,6 +1711,7 @@ static void VM_SV_WritePicture(prvm_prog_t *prog)
 	const char *imgname;
 	void *buf;
 	size_t size;
+	sizebuf_t *dest;
 
 	VM_SAFEPARMCOUNT(3, VM_SV_WritePicture);
 
@@ -1575,17 +1720,23 @@ static void VM_SV_WritePicture(prvm_prog_t *prog)
 	if(size > 65535)
 		size = 65535;
 
-	MSG_WriteString(WriteDest(prog), imgname);
-	if(Image_Compress(imgname, size, &buf, &size))
+	// one WriteDest call (same destination as the three calls it replaces)
+	dest = WriteDest(prog);
 	{
-		// actual picture
-		MSG_WriteShort(WriteDest(prog), (int)size);
-		SZ_Write(WriteDest(prog), (unsigned char *) buf, (int)size);
-	}
-	else
-	{
-		// placeholder
-		MSG_WriteShort(WriteDest(prog), 0);
+		MVD_TEE_BEGIN(dest);
+		MSG_WriteString(dest, imgname);
+		if(Image_Compress(imgname, size, &buf, &size))
+		{
+			// actual picture
+			MSG_WriteShort(dest, (int)size);
+			SZ_Write(dest, (unsigned char *) buf, (int)size);
+		}
+		else
+		{
+			// placeholder
+			MSG_WriteShort(dest, 0);
+		}
+		MVD_TEE_END(dest);
 	}
 }
 
@@ -3911,6 +4062,8 @@ NULL,							// #640
 NULL,							// #641
 VM_coverage,						// #642
 NULL,							// #643
+VM_SV_mvdemo_recorder,			// #644 entity() mvdemo_recorder (DP_SV_MVDEMO)
+VM_SV_mvdemo_command,			// #645 string(string cmd, string arg) mvdemo_command (DP_SV_MVDEMO)
 };
 
 const int vm_sv_numbuiltins = sizeof(vm_sv_builtins) / sizeof(prvm_builtin_t);

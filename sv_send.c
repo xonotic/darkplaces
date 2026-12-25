@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "sv_demo.h"
+#include "sv_mvdemo.h"
 
 extern cvar_t sv_airaccel_qw_stretchfactor;
 extern cvar_t sv_qcstats;
@@ -100,6 +101,21 @@ void SV_BroadcastPrint(const char *msg)
 			MSG_WriteByte(&client->netconnection->message, svc_print);
 			MSG_WriteString(&client->netconnection->message, msg);
 		}
+	}
+
+	// and to the multiview demo recorder's reliable stream
+	if (sv_mvdemo_client)
+	{
+		unsigned char buf[MAX_INPUTLINE + 2];
+		sizebuf_t sb;
+		memset(&sb, 0, sizeof(sb));
+		sb.data = buf;
+		sb.maxsize = sizeof(buf);
+		sb.allowoverflow = true;
+		MSG_WriteByte(&sb, svc_print);
+		MSG_WriteString(&sb, msg);
+		if (!sb.overflowed)
+			SV_MVDemo_GlobalReliable(sb.data, sb.cursize);
 	}
 
 	if (sv_echobprint.integer && !host_isclient.integer)
@@ -690,8 +706,13 @@ static qbool SV_PrepareEntityForSending (prvm_edict_t *ent, entity_state_t *cs, 
 		}
 		// move sendflags into the per-client sendflags
 		if (sendflags)
+		{
 			for (i = 0;i < svs.maxclients;i++)
 				svs.clients[i].csqcentitysendflags[enumber] |= sendflags;
+			// and the multiview demo recorder's
+			if (sv_mvdemo_client)
+				sv_mvdemo_client->csqcentitysendflags[enumber] |= sendflags;
+		}
 		// mark it as inactive for non-csqc networking
 		cs->active = ACTIVE_SHARED;
 	}
@@ -884,6 +905,29 @@ void SV_MarkWriteEntityStateToClient(entity_state_t *s, client_t *client)
 	// never reject player
 	if (s->number != sv.writeentitiestoclient_cliententitynumber)
 	{
+		if (sv.writeentitiestoclient_recorder && sv_mvdemo_omniscient_effective)
+		{
+			// omniscient multiview demo recorder: only viewer-independent
+			// rejections; players are the "own entity" of some POV, and the
+			// per-viewer rules are applied by the reader (OWNERS records)
+			if (s->number > svs.maxclients)
+			{
+				if (s->effects & EF_NODRAW)
+					return;
+				if (!s->modelindex && s->specialvisibilityradius == 0)
+					return;
+			}
+			if (s->tagentity && !s->viewmodelforclient)
+			{
+				// tag attached entities simply check their parent
+				if (!sv.sendentitiesindex[s->tagentity])
+					return;
+				SV_MarkWriteEntityStateToClient(sv.sendentitiesindex[s->tagentity], client);
+				if (sv.sententities[s->tagentity] != sv.sententitiesmark)
+					return;
+			}
+			goto marked;
+		}
 		// check various rejection conditions
 		if (s->nodrawtoclient == sv.writeentitiestoclient_cliententitynumber)
 			return;
@@ -919,8 +963,9 @@ void SV_MarkWriteEntityStateToClient(entity_state_t *s, client_t *client)
 			// entity has survived every check so far, check if visible
 			ed = PRVM_EDICT_NUM(s->number);
 
-			// if not touching a visible leaf
-			if (sv_cullentities_pvs.integer && !r_novis.integer && !r_trippy.integer && sv.writeentitiestoclient_pvs)
+			// if not touching a visible leaf (the recorder sees everything,
+			// and its PVS buffer is stale)
+			if (!sv.writeentitiestoclient_recorder && sv_cullentities_pvs.integer && !r_novis.integer && !r_trippy.integer && sv.writeentitiestoclient_pvs)
 			{
 				if (ed->priv.server->pvs_numclusters < 0)
 				{
@@ -946,8 +991,9 @@ void SV_MarkWriteEntityStateToClient(entity_state_t *s, client_t *client)
 				}
 			}
 
-			// or not seen by random tracelines
-			if (sv_cullentities_trace.integer && !isbmodel && sv.worldmodel && sv.worldmodel->brush.TraceLineOfSight && !r_trippy.integer && (client->frags != -666 || sv_cullentities_trace_spectators.integer))
+			// or not seen by random tracelines (not for the recorder, which
+			// has no slot in svs.clients for visibletime)
+			if (!sv.writeentitiestoclient_recorder && sv_cullentities_trace.integer && !isbmodel && sv.worldmodel && sv.worldmodel->brush.TraceLineOfSight && !r_trippy.integer && (client->frags != -666 || sv_cullentities_trace_spectators.integer))
 			{
 				int samples =
 					s->number <= svs.maxclients
@@ -980,6 +1026,7 @@ void SV_MarkWriteEntityStateToClient(entity_state_t *s, client_t *client)
 		}
 	}
 
+marked:
 	// this just marks it for sending
 	// FIXME: it would be more efficient to send here, but the entity
 	// compressor isn't that flexible
@@ -1084,63 +1131,50 @@ static void SV_CleanupEnts (void)
 
 /*
 ==================
-SV_WriteClientdataToMessage
+SV_ModelIndexSilent
 
+Looks up an already precached model like SV_ModelIndex, but never precaches,
+never prints and has no side effects. Returns 0 if absent.
 ==================
 */
-void SV_WriteClientdataToMessage (client_t *client, prvm_edict_t *ent, sizebuf_t *msg, int *stats)
+static int SV_ModelIndexSilent(const char *s)
+{
+	int i, limit = ((sv.protocol == PROTOCOL_QUAKE || sv.protocol == PROTOCOL_QUAKEDP || sv.protocol == PROTOCOL_NEHAHRAMOVIE) ? 256 : MAX_MODELS);
+	char filename[MAX_QPATH];
+	if (!s || !*s)
+		return 0;
+	dp_strlcpy(filename, s, sizeof(filename));
+	for (i = 2;i < limit;i++)
+	{
+		if (!sv.model_precache[i][0])
+			return 0;
+		if (!strcmp(sv.model_precache[i], filename))
+			return i;
+	}
+	return 0;
+}
+
+/*
+==================
+SV_ComputeClientdata
+
+Computes the stats array, the svc_clientdata bits and the punchvector the
+server sends to the client viewing through ent. Reads ent, globals and cvars
+only; the only writes go to the caller's weapon model cache and the outputs.
+With allowprecache, a weapon model that is not precached yet is precached
+(as SV_WriteClientdataToMessage always did); without it the lookup is silent.
+==================
+*/
+void SV_ComputeClientdata(prvm_edict_t *ent, char *weaponmodel, int *weaponmodelindex, qbool allowprecache, int *stats, int *bitsp, vec3_t punchvector)
 {
 	prvm_prog_t *prog = SVVM_prog;
 	int		bits;
 	int		i;
-	prvm_edict_t	*other;
 	int		items;
-	vec3_t	punchvector;
 	int		viewzoom;
 	const char *s;
 	float	*statsf = (float *)stats;
 	float gravity;
-
-//
-// send a damage message
-//
-	if (PRVM_serveredictfloat(ent, dmg_take) || PRVM_serveredictfloat(ent, dmg_save))
-	{
-		other = PRVM_PROG_TO_EDICT(PRVM_serveredictedict(ent, dmg_inflictor));
-		MSG_WriteByte (msg, svc_damage);
-		MSG_WriteByte (msg, (int)PRVM_serveredictfloat(ent, dmg_save));
-		MSG_WriteByte (msg, (int)PRVM_serveredictfloat(ent, dmg_take));
-		for (i=0 ; i<3 ; i++)
-			MSG_WriteCoord (msg, PRVM_serveredictvector(other, origin)[i] + 0.5*(PRVM_serveredictvector(other, mins)[i] + PRVM_serveredictvector(other, maxs)[i]), sv.protocol);
-
-		PRVM_serveredictfloat(ent, dmg_take) = 0;
-		PRVM_serveredictfloat(ent, dmg_save) = 0;
-	}
-
-//
-// send the current viewpos offset from the view entity
-//
-	SV_SetIdealPitch ();		// how much to look up / down ideally
-
-// a fixangle might get lost in a dropped packet.  Oh well.
-	if(PRVM_serveredictfloat(ent, fixangle))
-	{
-		// angle fixing was requested by global thinking code...
-		// so store the current angles for later use
-		VectorCopy(PRVM_serveredictvector(ent, angles), host_client->fixangle_angles);
-		host_client->fixangle_angles_set = true;
-
-		// and clear fixangle for the next frame
-		PRVM_serveredictfloat(ent, fixangle) = 0;
-	}
-
-	if (host_client->fixangle_angles_set)
-	{
-		MSG_WriteByte (msg, svc_setangle);
-		for (i=0 ; i < 3 ; i++)
-			MSG_WriteAngle (msg, host_client->fixangle_angles[i], sv.protocol);
-		host_client->fixangle_angles_set = false;
-	}
 
 	// the runes are in serverflags, pack them into the items value, also pack
 	// in the items2 value for mission pack huds
@@ -1154,10 +1188,24 @@ void SV_WriteClientdataToMessage (client_t *client, prvm_edict_t *ent, sizebuf_t
 	// cache weapon model name and index in client struct to save time
 	// (this search can be almost 1% of cpu time!)
 	s = PRVM_GetString(prog, PRVM_serveredictstring(ent, weaponmodel));
-	if (strcmp(s, client->weaponmodel))
+	if (allowprecache)
 	{
-		dp_strlcpy(client->weaponmodel, s, sizeof(client->weaponmodel));
-		client->weaponmodelindex = SV_ModelIndex(s, 1);
+		if (strcmp(s, weaponmodel))
+		{
+			dp_strlcpy(weaponmodel, s, MAX_QPATH);
+			*weaponmodelindex = SV_ModelIndex(s, 1);
+		}
+	}
+	else if (strcmp(s, weaponmodel) || !*weaponmodelindex)
+	{
+		// side-effect-free lookup (multiview recorder): never precaches,
+		// never prints, and never caches a failed (0) lookup so a model
+		// precached later by a real client is picked up next frame
+		*weaponmodelindex = SV_ModelIndexSilent(s);
+		if (*weaponmodelindex)
+			dp_strlcpy(weaponmodel, s, MAX_QPATH);
+		else
+			weaponmodel[0] = 0;
 	}
 
 	viewzoom = (int)(PRVM_serveredictfloat(ent, viewzoom) * 255.0f);
@@ -1191,7 +1239,7 @@ void SV_WriteClientdataToMessage (client_t *client, prvm_edict_t *ent, sizebuf_t
 	stats[STAT_ITEMS] = items;
 	stats[STAT_WEAPONFRAME] = (int)PRVM_serveredictfloat(ent, weaponframe);
 	stats[STAT_ARMOR] = (int)PRVM_serveredictfloat(ent, armorvalue);
-	stats[STAT_WEAPON] = client->weaponmodelindex;
+	stats[STAT_WEAPON] = *weaponmodelindex;
 	stats[STAT_HEALTH] = (int)PRVM_serveredictfloat(ent, health);
 	stats[STAT_AMMO] = (int)PRVM_serveredictfloat(ent, currentammo);
 	stats[STAT_SHELLS] = (int)PRVM_serveredictfloat(ent, ammo_shells);
@@ -1269,6 +1317,21 @@ void SV_WriteClientdataToMessage (client_t *client, prvm_edict_t *ent, sizebuf_t
 		bits |= SU_EXTEND1;
 	if (bits >= 16777216)
 		bits |= SU_EXTEND2;
+
+	*bitsp = bits;
+}
+
+/*
+==================
+SV_WriteClientdataPayload
+
+Writes the svc_clientdata message computed by SV_ComputeClientdata.
+==================
+*/
+void SV_WriteClientdataPayload(sizebuf_t *msg, prvm_edict_t *ent, const int *stats, int bits, const vec3_t punchvector)
+{
+	prvm_prog_t *prog = SVVM_prog;
+	int		i;
 
 	// send the data
 	MSG_WriteByte (msg, svc_clientdata);
@@ -1368,6 +1431,65 @@ void SV_WriteClientdataToMessage (client_t *client, prvm_edict_t *ent, sizebuf_t
 	}
 }
 
+/*
+==================
+SV_WriteClientdataToMessage
+
+==================
+*/
+void SV_WriteClientdataToMessage (client_t *client, prvm_edict_t *ent, sizebuf_t *msg, int *stats)
+{
+	prvm_prog_t *prog = SVVM_prog;
+	int		bits;
+	int		i;
+	prvm_edict_t	*other;
+	vec3_t	punchvector;
+
+//
+// send a damage message
+//
+	if (PRVM_serveredictfloat(ent, dmg_take) || PRVM_serveredictfloat(ent, dmg_save))
+	{
+		other = PRVM_PROG_TO_EDICT(PRVM_serveredictedict(ent, dmg_inflictor));
+		MSG_WriteByte (msg, svc_damage);
+		MSG_WriteByte (msg, (int)PRVM_serveredictfloat(ent, dmg_save));
+		MSG_WriteByte (msg, (int)PRVM_serveredictfloat(ent, dmg_take));
+		for (i=0 ; i<3 ; i++)
+			MSG_WriteCoord (msg, PRVM_serveredictvector(other, origin)[i] + 0.5*(PRVM_serveredictvector(other, mins)[i] + PRVM_serveredictvector(other, maxs)[i]), sv.protocol);
+
+		PRVM_serveredictfloat(ent, dmg_take) = 0;
+		PRVM_serveredictfloat(ent, dmg_save) = 0;
+	}
+
+//
+// send the current viewpos offset from the view entity
+//
+	SV_SetIdealPitch ();		// how much to look up / down ideally
+
+// a fixangle might get lost in a dropped packet.  Oh well.
+	if(PRVM_serveredictfloat(ent, fixangle))
+	{
+		// angle fixing was requested by global thinking code...
+		// so store the current angles for later use
+		VectorCopy(PRVM_serveredictvector(ent, angles), host_client->fixangle_angles);
+		host_client->fixangle_angles_set = true;
+
+		// and clear fixangle for the next frame
+		PRVM_serveredictfloat(ent, fixangle) = 0;
+	}
+
+	if (host_client->fixangle_angles_set)
+	{
+		MSG_WriteByte (msg, svc_setangle);
+		for (i=0 ; i < 3 ; i++)
+			MSG_WriteAngle (msg, host_client->fixangle_angles[i], sv.protocol);
+		host_client->fixangle_angles_set = false;
+	}
+
+	SV_ComputeClientdata(ent, client->weaponmodel, &client->weaponmodelindex, true, stats, &bits, punchvector);
+	SV_WriteClientdataPayload(msg, ent, stats, bits, punchvector);
+}
+
 void SV_FlushBroadcastMessages(void)
 {
 	int i;
@@ -1381,6 +1503,9 @@ void SV_FlushBroadcastMessages(void)
 		SZ_Write(&client->unreliablemsg, sv.datagram.data, sv.datagram.cursize);
 		client->unreliablemsg_splitpoint[client->unreliablemsg_splitpoints++] = client->unreliablemsg.cursize;
 	}
+	// tee A: the multiview demo recorder gets every flush
+	if (sv_mvdemo_client)
+		SV_MVDemo_GlobalUnreliable(sv.datagram.data, sv.datagram.cursize);
 	SZ_Clear(&sv.datagram);
 }
 
@@ -1664,6 +1789,14 @@ static void SV_UpdateToReliableMessages (void)
 				MSG_WriteByte(&host_client->netconnection->message, svc_setview);
 				MSG_WriteShort(&host_client->netconnection->message, host_client->clientcamera);
 			}
+			// the multiview demo records the camera change for bots too
+			if (oldclientcamera != host_client->clientcamera && sv_mvdemo_client)
+			{
+				unsigned char setview[3];
+				setview[0] = svc_setview;
+				StoreLittleShort(setview + 1, (unsigned short)host_client->clientcamera);
+				SV_MVDemo_PrivAppend(i, setview, 3);
+			}
 		}
 
 		// frags
@@ -1685,6 +1818,10 @@ static void SV_UpdateToReliableMessages (void)
 		if (client->netconnection && (client->begun || client->clientconnectcalled)) // also send MSG_ALL to people who are past ClientConnect, but not spawned yet
 			SZ_Write (&client->netconnection->message, sv.reliable_datagram.data, sv.reliable_datagram.cursize);
 
+	// tee B: the multiview demo recorder gets every MSG_ALL byte
+	if (sv_mvdemo_client && sv.reliable_datagram.cursize)
+		SV_MVDemo_GlobalReliable(sv.reliable_datagram.data, sv.reliable_datagram.cursize);
+
 	SZ_Clear (&sv.reliable_datagram);
 }
 
@@ -1701,10 +1838,18 @@ void SV_SendClientMessages(void)
 	if (sv.protocol == PROTOCOL_QUAKEWORLD)
 		Sys_Error("SV_SendClientMessages: no quakeworld support\n");
 
+	// start a pending or armed multiview demo here, where no QC is executing
+	if (mvd_wants_start)
+		SV_MVDemo_FrameBegin();
+
 	SV_FlushBroadcastMessages();
 
 // update frags, names, etc
 	SV_UpdateToReliableMessages();
+
+	// multiview demo: read the view state before the loop consumes damage and fixangle
+	if (sv_mvdemo_client)
+		SV_MVDemo_CapturePOV();
 
 // build individual updates
 	for (i = 0, host_client = svs.clients;i < svs.maxclients;i++, host_client++)
@@ -1727,6 +1872,18 @@ void SV_SendClientMessages(void)
 			SV_PrepareEntitiesForSending();
 		}
 		SV_SendClientDatagram(host_client);
+	}
+
+	// multiview demo recorder: one tick after the real clients were sent
+	if (sv_mvdemo_client)
+	{
+		if (!prepared)
+		{
+			// no real client this frame (bots only / empty server)
+			prepared = true;
+			SV_PrepareEntitiesForSending();
+		}
+		SV_MVDemo_Frame();
 	}
 
 // clear muzzle flashes
