@@ -3884,7 +3884,7 @@ static int Suggest_EntryCompare(const void *a, const void *b);
  * Returns true if `name` matched, even if it was too weak to be kept.
  */
 static qbool Suggest_Offer(int *n, const char *partial, size_t partial_len, const char *name,
-		suggest_type_t type, const char *value, const char *description)
+		suggest_type_t type, const char *value, const char *description, const cvar_t *cvar)
 {
 	suggest_entry_t e;
 	int i, other;
@@ -3897,6 +3897,7 @@ static qbool Suggest_Offer(int *n, const char *partial, size_t partial_len, cons
 	e.type = type;
 	e.value = value;
 	e.description = description;
+	e.cvar = cvar;
 	e.nick_offset = 0;
 
 	if (*n < SUGGEST_MAX_ENTRIES)
@@ -3958,7 +3959,7 @@ static void Suggest_SearchMaps(int *n, const char *word)
 			dp_strlcpy(name, f + 5, sizeof(name));
 			if (len - 5 > 4)
 				name[len - 5 - 4] = 0;
-			Suggest_Offer(n, word, strlen(word), name, SUGGEST_MAP, NULL, NULL);
+			Suggest_Offer(n, word, strlen(word), name, SUGGEST_MAP, NULL, NULL, NULL);
 		}
 	}
 	FS_FreeSearch(search);
@@ -4004,7 +4005,7 @@ static void Suggest_PatternLookup(int *n, const char *word, const char *patterns
 			int i;
 			for (i = 0; i < search->numfilenames; i++)
 				if (FS_FileType(search->filenames[i]) == FS_FILETYPE_FILE)
-					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_FILE, NULL, NULL);
+					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_FILE, NULL, NULL, NULL);
 			FS_FreeSearch(search);
 		}
 	}
@@ -4024,7 +4025,7 @@ static void Suggest_PatternLookup(int *n, const char *word, const char *patterns
 			int i;
 			for (i = 0; i < search->numfilenames; i++)
 				if (FS_FileType(search->filenames[i]) == FS_FILETYPE_DIRECTORY)
-					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_DIR, NULL, NULL);
+					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_DIR, NULL, NULL, NULL);
 			FS_FreeSearch(search);
 		}
 	}
@@ -4097,9 +4098,9 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 		const cmd_function_t *func;
 
 		for (func = cmd->userdefined->qc_functions; func; func = func->next)
-			Suggest_Offer(n, word, len, func->name, SUGGEST_CMD, NULL, func->description);
+			Suggest_Offer(n, word, len, func->name, SUGGEST_CMD, NULL, func->description, NULL);
 		for (func = cmd->engine_functions; func; func = func->next)
-			Suggest_Offer(n, word, len, func->name, SUGGEST_CMD, NULL, func->description);
+			Suggest_Offer(n, word, len, func->name, SUGGEST_CMD, NULL, func->description, NULL);
 	}
 
 	if (want_cvar)
@@ -4113,12 +4114,12 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 			if (!(cvar->flags & (CF_CLIENT | CF_SERVER)))
 				continue;
 
-			if (Suggest_Offer(n, word, len, cvar->name, SUGGEST_CVAR, cvar->string, cvar->description))
+			if (Suggest_Offer(n, word, len, cvar->name, SUGGEST_CVAR, cvar->string, cvar->description, cvar))
 				continue;
 
 			/* try the aliases only if the real name did not match */
 			for (alias = cvar->aliases; alias && *alias; alias++)
-				Suggest_Offer(n, word, len, *alias, SUGGEST_CVAR, cvar->string, cvar->description);
+				Suggest_Offer(n, word, len, *alias, SUGGEST_CVAR, cvar->string, cvar->description, cvar);
 		}
 	}
 
@@ -4127,7 +4128,7 @@ static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word
 		const cmd_alias_t *alias;
 
 		for (alias = cmd->userdefined->alias; alias; alias = alias->next)
-			Suggest_Offer(n, word, len, alias->name, SUGGEST_ALIAS, alias->value, NULL);
+			Suggest_Offer(n, word, len, alias->name, SUGGEST_ALIAS, alias->value, NULL, NULL);
 	}
 }
 
@@ -4413,10 +4414,11 @@ static void Suggest_DrawDescription(float popup_x, float popup_y, float popup_w,
 {
 	const suggest_entry_t *e = &suggest.entries[suggest.selected_index];
 	const float *color;
-	const char *label[2], *text[2];
+	const char *label[3], *text[3];
 	const char *kind;
 	char title[SUGGEST_MAX_TEXT + 16];
 	static char quoted[MAX_INPUTLINE];
+	static char defquoted[MAX_INPUTLINE];
 	float x, y, w, h, text_w, ymax, room, above, below;
 	int i, count = 0, lines, title_lines, max_lines, shown;
 	qbool on_right = true, under_input = false;
@@ -4432,6 +4434,14 @@ static void Suggest_DrawDescription(float popup_x, float popup_y, float popup_w,
 		else
 			text[count++] = e->value;
 	}
+
+	if (e->type == SUGGEST_CVAR)
+	{
+		dpsnprintf(defquoted, sizeof(defquoted), "\"%s^7\"", e->cvar->defstring);
+		label[count] = "Default:";
+		text[count++] = defquoted;
+	}
+
 	if (e->description && *e->description)
 	{
 		/* commands only have a description, so it needs no heading */
