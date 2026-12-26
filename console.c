@@ -3689,14 +3689,14 @@ void Suggest_Dump(void)
 		switch (e->type)
 		{
 			case SUGGEST_CVAR:
-				Con_Printf("cvar ^3%s^7 is \"%s^7\" %s\n", e->text, value, description);
+				Con_Printf("^3%s^7 \"%s^7\" // cvar: %s\n", e->text, value, description);
 				break;
 			case SUGGEST_CMD:
-				Con_Printf("command ^2%s^7: %s\n", e->text, description);
+				Con_Printf("// ^2%s^7 // command: %s\n", e->text, description);
 				break;
 			case SUGGEST_ALIAS:
 				/* alias values already end with a newline */
-				Con_Printf("alias ^5%s^7: %s", e->text, value);
+				Con_Printf("// ^5%s^7 // alias: %s", e->text, value);
 				if (!*value || value[strlen(value) - 1] != '\n')
 					Con_Print("\n");
 				break;
