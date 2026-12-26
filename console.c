@@ -3888,8 +3888,10 @@ static void Suggest_SearchMaps(int *n, const char *word)
 	fssearch_t *search;
 	char pattern[MAX_QPATH];
 	int i;
+	const char *slash = strrchr(word, '/');
 
-	dpsnprintf(pattern, sizeof(pattern), "maps/%s*.bsp", word);
+	/* list the whole folder, Suggest_Offer does the filtering */
+	dpsnprintf(pattern, sizeof(pattern), "maps/%.*s*.bsp", slash ? (int)(slash - word) + 1 : 0, word);
 	search = FS_Search(pattern, true, true, NULL);
 	if (!search)
 		return;
@@ -3922,11 +3924,11 @@ static void Suggest_CopyDirPrefix(char *dst, size_t dstsize, const char *s, cons
 	dst[n] = 0;
 }
 
-static void Suggest_PatternLookup(int *n, const char *word, const char *s, const char *patterns_in)
+static void Suggest_PatternLookup(int *n, const char *word, const char *patterns_in)
 {
 	const char *patterns = patterns_in;
 	char t[MAX_QPATH];
-	const char *slash = strrchr(s, '/');
+	const char *slash = strrchr(word, '/');
 
 	while (COM_ParseToken_Simple(&patterns, false, false, true))
 	{
@@ -3937,7 +3939,7 @@ static void Suggest_PatternLookup(int *n, const char *word, const char *s, const
 		}
 		else if (slash)
 		{
-			Suggest_CopyDirPrefix(t, sizeof(t), s, slash);
+			Suggest_CopyDirPrefix(t, sizeof(t), word, slash);
 			dp_strlcat(t, com_token, sizeof(t));
 			search = FS_Search(t, true, true, NULL);
 		}
@@ -3950,7 +3952,7 @@ static void Suggest_PatternLookup(int *n, const char *word, const char *s, const
 		{
 			int i;
 			for (i = 0; i < search->numfilenames; i++)
-				if (!strncasecmp(search->filenames[i], s, strlen(s)) && FS_FileType(search->filenames[i]) == FS_FILETYPE_FILE)
+				if (FS_FileType(search->filenames[i]) == FS_FILETYPE_FILE)
 					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_FILE, NULL, NULL);
 			FS_FreeSearch(search);
 		}
@@ -3959,7 +3961,7 @@ static void Suggest_PatternLookup(int *n, const char *word, const char *s, const
 		fssearch_t *search;
 		if (slash)
 		{
-			Suggest_CopyDirPrefix(t, sizeof(t), s, slash);
+			Suggest_CopyDirPrefix(t, sizeof(t), word, slash);
 			dp_strlcat(t, "*", sizeof(t));
 			search = FS_Search(t, true, true, NULL);
 		}
@@ -3970,7 +3972,7 @@ static void Suggest_PatternLookup(int *n, const char *word, const char *s, const
 		{
 			int i;
 			for (i = 0; i < search->numfilenames; i++)
-				if (!strncmp(search->filenames[i], s, strlen(s)) && FS_FileType(search->filenames[i]) == FS_FILETYPE_DIRECTORY)
+				if (FS_FileType(search->filenames[i]) == FS_FILETYPE_DIRECTORY)
 					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_DIR, NULL, NULL);
 			FS_FreeSearch(search);
 		}
@@ -4236,7 +4238,7 @@ void Suggest_Update(cmd_state_t *cmd, qbool is_console)
 		}
 		else if (patterns)
 		{
-			Suggest_PatternLookup(&n, word, s, patterns);
+			Suggest_PatternLookup(&n, word, patterns);
 			did_special = true;
 		}
 	}
