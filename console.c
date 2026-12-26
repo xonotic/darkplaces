@@ -3295,31 +3295,6 @@ static const float suggest_entry_colors[][4] =
 static_assert(sizeof(suggest_entry_colors) / sizeof(suggest_entry_colors[0]) == SUGGEST_COUNT,
                "suggest_entry_colors must match suggest_type_t");
 
-/* Cvars can be aliased, in that case we need the matched name and the pointer to that
- * cvar, so description box can access it.
- */
-typedef struct SuggestCvarMatch
-{
-	const char *name;   /* Matched name, can be alias or real */
-	const cvar_t *cvar; /* Pointer to the matched cvar */
-	int score;          /* Score from Suggest_MatchScore */
-}
-SuggestCvarMatch;
-
-typedef struct SuggestCmdMatch
-{
-	cmd_function_t *func; /* Pointer to the matched command */
-	int score;            /* Score from Suggest_MatchScore */
-}
-SuggestCmdMatch;
-
-typedef struct SuggestAliasMatch
-{
-	cmd_alias_t *alias;   /* Pointer to the matched alias */
-	int score;            /* Score from Suggest_MatchScore */
-}
-SuggestAliasMatch;
-
 /* Globals */
 suggest_state_t suggest;
 
@@ -3576,146 +3551,6 @@ static int Suggest_MatchScore(const char *partial, size_t partial_len, const cha
 	return -1;
 }
 
-/* NOTE: These `Suggest_Build*` helpers are adapted from their respective implementation.
- *       The original functions didn't give access to the structs holding the data. These
- *       provide access to the raw pointers to matched structs (cvars, alias, cmd). So
- *       description box has access to the required data. Is this the best way? IDK don't
- *       ask me.
- */
-
-static size_t Suggest_CmdMatches(cmd_state_t *cmd, const char *partial, SuggestCmdMatch *buf)
-{
-	cmd_function_t *func;
-	size_t len = strlen(partial), n = 0;
-	int score;
-
-	for (func = cmd->userdefined->qc_functions; func; func = func->next)
-		if ((score = Suggest_MatchScore(partial, len, func->name, NULL)) >= 0)
-		{
-			if (buf)
-			{
-				buf[n].func = func;
-				buf[n].score = score;
-			}
-			n++;
-		}
-
-	for (func = cmd->engine_functions; func; func = func->next)
-		if ((score = Suggest_MatchScore(partial, len, func->name, NULL)) >= 0)
-		{
-			if (buf)
-			{
-				buf[n].func = func;
-				buf[n].score = score;
-			}
-			n++;
-		}
-	return n;
-}
-
-static SuggestCmdMatch *Suggest_BuildCmdList(cmd_state_t *cmd, const char *partial)
-{
-	SuggestCmdMatch *buf;
-	size_t count = Suggest_CmdMatches(cmd, partial, NULL);
-
-	if (!count) return NULL;
-
-	buf = (SuggestCmdMatch *)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
-	Suggest_CmdMatches(cmd, partial, buf);
-	buf[count].func = NULL;
-	buf[count].score = 0;
-	return buf;
-}
-
-static size_t Suggest_CvarMatches(cvar_state_t *cvars, const char *partial, unsigned neededflags, SuggestCvarMatch *buf)
-{
-	const cvar_t *cvar;
-	size_t len = strlen(partial), n = 0;
-
-	for (cvar = cvars->vars; cvar; cvar = cvar->next)
-	{
-		int score = Suggest_MatchScore(partial, len, cvar->name, NULL);
-
-		if (score >= 0 && (cvar->flags & neededflags))
-		{
-			if (buf)
-			{
-				buf[n].name = cvar->name;
-				buf[n].cvar = cvar;
-				buf[n].score = score;
-			}
-			n++;
-		}
-		else
-		{
-			char **alias;
-			for (alias = cvar->aliases; alias && *alias; alias++)
-			{
-				int ascore = Suggest_MatchScore(partial, len, *alias, NULL);
-
-				if (ascore >= 0 && (cvar->flags & neededflags))
-				{
-					if (buf)
-					{
-						buf[n].name = *alias;
-						buf[n].cvar = cvar;
-						buf[n].score = ascore;
-					}
-					n++;
-				}
-			}
-		}
-	}
-	return n;
-}
-
-static SuggestCvarMatch *Suggest_BuildCvarList(cvar_state_t *cvars, const char *partial, unsigned neededflags)
-{
-	SuggestCvarMatch *buf;
-	size_t count = Suggest_CvarMatches(cvars, partial, neededflags, NULL);
-
-	if (!count) return NULL;
-	buf = (SuggestCvarMatch *)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
-	Suggest_CvarMatches(cvars, partial, neededflags, buf);
-	buf[count].name = NULL;
-	buf[count].cvar = NULL;
-	buf[count].score = 0;
-	return buf;
-}
-
-static size_t Suggest_AliasMatches(cmd_state_t *cmd, const char *partial, SuggestAliasMatch *buf)
-{
-	cmd_alias_t *alias;
-	size_t len = strlen(partial), n = 0;
-	int score;
-
-	for (alias = cmd->userdefined->alias; alias; alias = alias->next)
-		if ((score = Suggest_MatchScore(partial, len, alias->name, NULL)) >= 0)
-		{
-			if (buf)
-			{
-				buf[n].alias = alias;
-				buf[n].score = score;
-			}
-			n++;
-		}
-	return n;
-}
-
-static SuggestAliasMatch *Suggest_BuildAliasList(cmd_state_t *cmd, const char *partial)
-{
-	SuggestAliasMatch *buf;
-	size_t count = Suggest_AliasMatches(cmd, partial, NULL);
-
-	if (!count) return NULL;
-	buf = (SuggestAliasMatch *)Mem_Alloc(tempmempool, (count + 1) * sizeof(*buf));
-	Suggest_AliasMatches(cmd, partial, buf);
-	buf[count].alias = NULL;
-	buf[count].score = 0;
-	return buf;
-}
-
-/* Suggestion Implementation */
 void Suggest_Init(void)
 {
 	/* Initialize the state */
@@ -3990,22 +3825,61 @@ void Suggest_StripColoredChars(const char *in, char *out, size_t outsize)
 	out[o] = 0;
 }
 
-/* Append an entry to the global entries list. */
-static suggest_entry_t *Suggest_AddEntry(int *n, const char *text, suggest_type_t type, const char *value, const char *description)
+static int Suggest_EntryCompare(const void *a, const void *b);
+
+/* Scores `name` against the typed text and keeps it if it is among the best
+ * SUGGEST_MAX_ENTRIES seen so far. Until Suggest_Update sorts them,
+ * suggest.entries is a binary heap with the worst entry at index 0.
+ * Returns true if `name` matched, even if it was too weak to be kept.
+ */
+static qbool Suggest_Offer(int *n, const char *partial, size_t partial_len, const char *name,
+		suggest_type_t type, const char *value, const char *description)
 {
-	suggest_entry_t *e;
+	suggest_entry_t e;
+	int i, other;
 
-	if (*n >= SUGGEST_MAX_ENTRIES)
-		return NULL;
+	e.score = Suggest_MatchScore(partial, partial_len, name, e.match);
+	if (e.score < 0)
+		return false;
 
-	e = &suggest.entries[(*n)++];
-	dp_strlcpy(e->text, text, sizeof(e->text));
-	e->type = type;
-	e->value = value;
-	e->description = description;
-	e->nick_offset = 0;
-	e->score = 0;
-	return e;
+	dp_strlcpy(e.text, name, sizeof(e.text));
+	e.type = type;
+	e.value = value;
+	e.description = description;
+	e.nick_offset = 0;
+
+	if (*n < SUGGEST_MAX_ENTRIES)
+	{
+		/* sift up from the new last slot */
+		for (i = (*n)++; i > 0; i = other)
+		{
+			other = (i - 1) / 2; // parent
+			if (Suggest_EntryCompare(&e, &suggest.entries[other]) <= 0)
+				break;
+			suggest.entries[i] = suggest.entries[other];
+		}
+	}
+	else
+	{
+		/* entries are full, it has to beat the worst entry, which it then replaces */
+		if (Suggest_EntryCompare(&e, &suggest.entries[0]) >= 0)
+			return true;
+
+		/* sift down from the root */
+		for (i = 0; (other = 2 * i + 1) < SUGGEST_MAX_ENTRIES; i = other)
+		{
+			// pick the worse of the two children
+			if (other + 1 < SUGGEST_MAX_ENTRIES
+					&& Suggest_EntryCompare(&suggest.entries[other + 1], &suggest.entries[other]) > 0)
+				other++;
+			if (Suggest_EntryCompare(&suggest.entries[other], &e) <= 0)
+				break;
+			suggest.entries[i] = suggest.entries[other];
+		}
+	}
+
+	suggest.entries[i] = e;
+	return true;
 }
 
 
@@ -4020,7 +3894,7 @@ static void Suggest_SearchMaps(int *n, const char *word)
 	if (!search)
 		return;
 
-	for (i = 0; i < search->numfilenames && *n < SUGGEST_MAX_ENTRIES; i++)
+	for (i = 0; i < search->numfilenames; i++)
 	{
 		const char *f = search->filenames[i];
 		size_t len = strlen(f);
@@ -4031,7 +3905,7 @@ static void Suggest_SearchMaps(int *n, const char *word)
 			dp_strlcpy(name, f + 5, sizeof(name));
 			if (len - 5 > 4)
 				name[len - 5 - 4] = 0;
-			Suggest_AddEntry(n, name, SUGGEST_MAP, NULL, NULL);
+			Suggest_Offer(n, word, strlen(word), name, SUGGEST_MAP, NULL, NULL);
 		}
 	}
 	FS_FreeSearch(search);
@@ -4048,7 +3922,7 @@ static void Suggest_CopyDirPrefix(char *dst, size_t dstsize, const char *s, cons
 	dst[n] = 0;
 }
 
-static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in)
+static void Suggest_PatternLookup(int *n, const char *word, const char *s, const char *patterns_in)
 {
 	const char *patterns = patterns_in;
 	char t[MAX_QPATH];
@@ -4075,9 +3949,9 @@ static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in
 		if (search)
 		{
 			int i;
-			for (i = 0; i < search->numfilenames && *n < SUGGEST_MAX_ENTRIES; i++)
+			for (i = 0; i < search->numfilenames; i++)
 				if (!strncasecmp(search->filenames[i], s, strlen(s)) && FS_FileType(search->filenames[i]) == FS_FILETYPE_FILE)
-					Suggest_AddEntry(n, search->filenames[i], SUGGEST_FILE, NULL, NULL);
+					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_FILE, NULL, NULL);
 			FS_FreeSearch(search);
 		}
 	}
@@ -4095,9 +3969,9 @@ static void Suggest_PatternLookup(int *n, const char *s, const char *patterns_in
 		if (search)
 		{
 			int i;
-			for (i = 0; i < search->numfilenames && *n < SUGGEST_MAX_ENTRIES; i++)
+			for (i = 0; i < search->numfilenames; i++)
 				if (!strncmp(search->filenames[i], s, strlen(s)) && FS_FileType(search->filenames[i]) == FS_FILETYPE_DIRECTORY)
-					Suggest_AddEntry(n, search->filenames[i], SUGGEST_DIR, NULL, NULL);
+					Suggest_Offer(n, word, strlen(word), search->filenames[i], SUGGEST_DIR, NULL, NULL);
 			FS_FreeSearch(search);
 		}
 	}
@@ -4117,6 +3991,7 @@ static void Suggest_SearchNicks(int *n, char *line, int linepos, char *s, qbool 
 		e->value = NULL;
 		e->nick_offset = Nicks_offset[i];
 		e->score = 0;
+		memset(e->match, 0, sizeof(e->match));
 		(*n)++;
 	}
 }
@@ -4151,6 +4026,7 @@ static void Suggest_AddNicks(int *n, const char *word)
 			e->description = NULL;
 			e->nick_offset = -1;
 			e->score = 0;
+			memset(e->match, 0, sizeof(e->match));
 			(*n)++;
 		}
 	}
@@ -4161,51 +4037,45 @@ static void Suggest_AddNicks(int *n, const char *word)
  */
 static void Suggest_ScopedCompletions(int *n, cmd_state_t *cmd, const char *word, qbool want_cmd, qbool want_cvar, qbool want_alias)
 {
-	SuggestCmdMatch *cmdlist = NULL, *cmd_ptr = NULL;
-	SuggestCvarMatch *cvarlist = NULL, *cvar_ptr = NULL;
-	SuggestAliasMatch *aliaslist = NULL, *alias_ptr = NULL;
-	const char *description;
-	suggest_entry_t *e;
+	size_t len = strlen(word);
 
 	if (want_cmd)
-		cmdlist = Suggest_BuildCmdList(cmd, word);
+	{
+		const cmd_function_t *func;
+
+		for (func = cmd->userdefined->qc_functions; func; func = func->next)
+			Suggest_Offer(n, word, len, func->name, SUGGEST_CMD, NULL, func->description);
+		for (func = cmd->engine_functions; func; func = func->next)
+			Suggest_Offer(n, word, len, func->name, SUGGEST_CMD, NULL, func->description);
+	}
 
 	if (want_cvar)
-		cvarlist = Suggest_BuildCvarList(cmd->cvars, word, CF_CLIENT | CF_SERVER);
+	{
+		const cvar_t *cvar;
+
+		for (cvar = cmd->cvars->vars; cvar; cvar = cvar->next)
+		{
+			char **alias;
+
+			if (!(cvar->flags & (CF_CLIENT | CF_SERVER)))
+				continue;
+
+			if (Suggest_Offer(n, word, len, cvar->name, SUGGEST_CVAR, cvar->string, cvar->description))
+				continue;
+
+			/* try the aliases only if the real name did not match */
+			for (alias = cvar->aliases; alias && *alias; alias++)
+				Suggest_Offer(n, word, len, *alias, SUGGEST_CVAR, cvar->string, cvar->description);
+		}
+	}
 
 	if (want_alias)
-		aliaslist = Suggest_BuildAliasList(cmd, word);
+	{
+		const cmd_alias_t *alias;
 
-	/* Append the items from each list into the suggestion box */
-	if (cmdlist)
-		for (cmd_ptr = cmdlist; cmd_ptr->func && *n < SUGGEST_MAX_ENTRIES; cmd_ptr++)
-		{
-			e = Suggest_AddEntry(n, cmd_ptr->func->name, SUGGEST_CMD, NULL, cmd_ptr->func->description);
-
-			/* add score from the match to entry */
-			if (e) e->score = cmd_ptr->score;
-		}
-
-	if (cvarlist)
-		for (cvar_ptr = cvarlist; cvar_ptr->name && *n < SUGGEST_MAX_ENTRIES; cvar_ptr++)
-		{
-			description = cvar_ptr->cvar->description ? cvar_ptr->cvar->description : NULL;
-			e = Suggest_AddEntry(n, cvar_ptr->name, SUGGEST_CVAR, cvar_ptr->cvar->string, description);
-
-			if (e) e->score = cvar_ptr->score;
-		}
-
-	if (aliaslist)
-		for (alias_ptr = aliaslist; alias_ptr->alias && *n < SUGGEST_MAX_ENTRIES; alias_ptr++)
-		{
-			e = Suggest_AddEntry(n, alias_ptr->alias->name, SUGGEST_ALIAS, alias_ptr->alias->value, NULL);
-
-			if (e) e->score = alias_ptr->score;
-		}
-
-	if (cmdlist)   Mem_Free((void *)cmdlist);
-	if (cvarlist)  Mem_Free((void *)cvarlist);
-	if (aliaslist) Mem_Free((void *)aliaslist);
+		for (alias = cmd->userdefined->alias; alias; alias = alias->next)
+			Suggest_Offer(n, word, len, alias->name, SUGGEST_ALIAS, alias->value, NULL);
+	}
 }
 
 /* Rank characters for sorting, end of string first
@@ -4366,7 +4236,7 @@ void Suggest_Update(cmd_state_t *cmd, qbool is_console)
 		}
 		else if (patterns)
 		{
-			Suggest_PatternLookup(&n, s, patterns);
+			Suggest_PatternLookup(&n, word, s, patterns);
 			did_special = true;
 		}
 	}
@@ -4380,17 +4250,6 @@ void Suggest_Update(cmd_state_t *cmd, qbool is_console)
 		/* Suggest nicks in chat, implicitely */
 		if (!is_console && !acts_like_commandline)
 			Suggest_SearchNicks(&n, line, linepos, s, is_console);
-	}
-
-	/* Record the matched bytes for highlighting. */
-	for (k = 0; k < n; k++)
-	{
-		suggest_entry_t *e = &suggest.entries[k];
-
-		if (e->type == SUGGEST_NICK || e->type == SUGGEST_MENTION)
-			memset(e->match, 0, sizeof(e->match));
-		else
-			Suggest_MatchScore(s, (size_t)wordlen, e->text, e->match);
 	}
 
 	/* Sort the entries, ignore nicks and mention */
