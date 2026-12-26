@@ -223,6 +223,7 @@ qbool       Suggest_Available(void);
 void        Suggest_MoveSelection(int dir);
 void        Suggest_MovePage(int dir);
 int         Suggest_Accept(void);
+void        Suggest_Dump(void);
 void        Suggest_Update(cmd_state_t *cmd, qbool is_console);
 void        Suggest_DrawPopup(float x, float y, float inputsize, dp_font_t *fnt);
 const char *Suggest_SkipColoredChars(const char *text, int n);

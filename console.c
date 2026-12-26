@@ -3674,6 +3674,51 @@ int Suggest_Accept(void)
 	return *poslinepos;
 }
 
+/* Prints every entry of the suggestion list to the console, like apropos does.
+ */
+void Suggest_Dump(void)
+{
+	int i;
+
+	for (i = 0; i < suggest.entry_count; i++)
+	{
+		const suggest_entry_t *e = &suggest.entries[i];
+		const char *value = e->value ? e->value : "";
+		const char *description = e->description ? e->description : "";
+
+		switch (e->type)
+		{
+			case SUGGEST_CVAR:
+				Con_Printf("cvar ^3%s^7 is \"%s^7\" %s\n", e->text, value, description);
+				break;
+			case SUGGEST_CMD:
+				Con_Printf("command ^2%s^7: %s\n", e->text, description);
+				break;
+			case SUGGEST_ALIAS:
+				/* alias values already end with a newline */
+				Con_Printf("alias ^5%s^7: %s", e->text, value);
+				if (!*value || value[strlen(value) - 1] != '\n')
+					Con_Print("\n");
+				break;
+			case SUGGEST_MAP:
+				Con_Printf("map %s\n", e->text);
+				break;
+			case SUGGEST_FILE:
+				Con_Printf("file %s\n", e->text);
+				break;
+			case SUGGEST_DIR:
+				Con_Printf("directory %s/\n", e->text);
+				break;
+			default:
+				/* nicks and mentions */
+				Con_Printf("player %s^7\n", e->text);
+				break;
+		}
+	}
+
+	Con_Printf("%i results\n", suggest.entry_count);
+}
+
 /* Returns true if the entry can be shown or completed as a continuation
  * of the typed text, i.e. it starts with it (case-insensitive). Entries
  * that only matched fuzzily return false. Nick and mention entries have

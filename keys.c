@@ -1148,12 +1148,22 @@ static void Key_AcceptSuggestion(cmd_state_t *cmd, int *linepos, qbool is_consol
  *    Page UP    | KP_PGUP | CTRL + SHIFT + k   -> Move to the prev page.
  *    Page DOWN  | KP_PGDN | CTRL + SHIFT + j   -> Move to the next page.
  *
+ *  Both Modes:
+ *    CTRL + D                                  -> Dumps the suggestion entries to console.
+ *
  * Vim like key bindings, so you don't have to leave the main keys :)
  */
 static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool is_console)
 {
 	if (!Suggest_Available() || suggest.built_for_console != is_console)
 		return SUGGEST_KEY_IGNORED;
+
+	/* Dump the matches to the console, works with the popup closed too */
+	if (key == 'd' && KM_CTRL)
+	{
+		Suggest_Dump();
+		return SUGGEST_KEY_HANDLED;
+	}
 
 	/* Ghost mode, only tab is ours. Enter falls through
 	 * so it executes/sends.
