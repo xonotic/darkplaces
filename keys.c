@@ -1176,9 +1176,20 @@ static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool 
 				Key_AcceptSuggestion(cmd, linepos, is_console);
 			else
 			{
-				suggest.popup_visible = true;
-				suggest.selected_index = 0;
-				suggest.scroll_top = 0;
+				int newpos = Suggest_CompletePrefix();
+
+				if (newpos >= 0)
+				{
+					*linepos = newpos;
+					Suggest_Update(cmd, is_console);
+				}
+				else
+				{
+					suggest.popup_visible = true;
+					suggest.selected_index = 0;
+					suggest.scroll_top = 0;
+				}
+
 			}
 			return SUGGEST_KEY_HANDLED;
 		}
