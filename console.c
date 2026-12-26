@@ -4328,32 +4328,80 @@ void Suggest_Update(cmd_state_t *cmd, qbool is_console)
 	}
 }
 
+/* Returns the byte after the character at `i`, keeping UTF-8 sequences and
+ * color codes (^3, ^xRGB) whole. */
+static size_t Suggest_NextChar(const char *text, size_t i, size_t len)
+{
+	if (text[i] == '^' && i + 1 < len)
+	{
+		if (isdigit((unsigned char)text[i + 1]) || text[i + 1] == '^')
+			return i + 2;
+		if (text[i + 1] == 'x' && i + 4 < len)
+			return i + 5;
+	}
+
+	for (i++; i < len && ((unsigned char)text[i] & 0xC0) == 0x80; i++)
+		;
+	return i;
+}
+
 /* Wraps `text` to `width` and returns the number of lines. If `draw` is true,
  * the lines are also drawn from (x, y) downwards, leaving out those below ymax.
  */
 static int Suggest_WrapText(const char *text, float x, float y, float width, float ymax,
 		float size, dp_font_t *fnt, qbool draw)
 {
-	con_text_info_t ti;
 	size_t len = strlen(text);
+	int lines = 0, colorindex = -1;
 
 	/* alias values end with a newline, which would add an empty line */
 	while (len > 0 && text[len - 1] == '\n')
 		len--;
 
-	ti.font = fnt;
-	ti.alignment = 0;
-	ti.fontsize = size;
-	ti.x = x;
-	ti.y = y;
-	ti.width = width;
-	ti.ymin = y;
-	ti.ymax = ymax;
-	ti.continuationString = "";
-	ti.colorindex = -1;
+	while (len > 0)
+	{
+		const char *newline = (const char *)memchr(text, '\n', len);
+		size_t limit = newline ? (size_t)(newline - text) : len;
+		size_t n = limit, next;
 
-	return COM_Wordwrap(text, len, 0, width, Con_WordWidthFunc, &ti,
-			draw ? Con_DisplayLineFunc : Con_CountLineFunc, &ti);
+		if (n > 0) /* a length of 0 would mean the whole string */
+		{
+			/* take as many characters as fit, but at least one */
+			for (n = Suggest_NextChar(text, 0, limit); n < limit; n = next)
+			{
+				next = Suggest_NextChar(text, n, limit);
+				if (DrawQ_TextWidth(text, next, size, size, false, fnt) > width)
+					break;
+			}
+
+			if (n < limit)
+			{
+				/* break at the last space, or inside the word if there is none */
+				size_t space = n;
+
+				while (space > 0 && text[space] != ' ')
+					space--;
+				if (space > 0)
+					n = space;
+			}
+
+			if (draw && y + size <= ymax + 0.001f)
+				DrawQ_String(x, y, text, n, size, size, 1.0f, 1.0f, 1.0f, 1.0f,
+						0, &colorindex, false, fnt);
+		}
+
+		text += n;
+		len -= n;
+		if (len > 0 && (*text == ' ' || *text == '\n'))
+		{
+			text++;
+			len--;
+		}
+		y += size;
+		lines++;
+	}
+
+	return lines;
 }
 
 /* Draws the name, value and description of the selected entry to the right of
