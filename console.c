@@ -3687,15 +3687,18 @@ qbool Suggest_EntryMatchesPrefix(const suggest_entry_t *e, const char *typed, in
 	return typed_len >= 0 && !strncasecmp(e->text, typed, (size_t)typed_len);
 }
 
-/* Length in bytes of the longest prefix shared by every entry (case-insensitive).
- * The text of entry 0 is the reference. */
-static size_t Suggest_CommonPrefixLen(void)
+/* Returns how many bytes (case-insensitive) are shared by all entries that
+ * start with the typed text, using entry 0 as the reference. Fuzzy matches
+ * are skipped. Returns 0 if entry 0 doesn't start with the typed text.
+ */
+static size_t Suggest_CommonPrefixLen(const char *typed, int typed_len)
 {
 	const char *first;
 	size_t len;
 	int i;
 
-	if (suggest.entry_count <= 0) return 0;
+	if (suggest.entry_count <= 0
+			|| !Suggest_EntryMatchesPrefix(&suggest.entries[0], typed, typed_len)) return 0;
 
 	first = suggest.entries[0].text;
 	len = strlen(first);
@@ -3704,6 +3707,9 @@ static size_t Suggest_CommonPrefixLen(void)
 	{
 		const char *t = suggest.entries[i].text;
 		size_t j = 0;
+
+		if (!Suggest_EntryMatchesPrefix(&suggest.entries[i], typed, typed_len))
+			continue;
 
 		while (j < len && t[j] && tolower((unsigned char)t[j]) == tolower((unsigned char)first[j]))
 			j++;
@@ -3750,17 +3756,17 @@ int Suggest_CompletePrefix(void)
 
 	wordstart = suggest.word_start;
 	typed_len = *poslinepos - wordstart;
-	common = (int)Suggest_CommonPrefixLen();
 
-	if (wordstart < 0 || typed_len < 0 || common <= typed_len)
+	if (wordstart < 0 || typed_len < 0)
 		return -1;
+
+	common = (int)Suggest_CommonPrefixLen(line + wordstart, typed_len);
+
+	if (common <= typed_len)
+		return -1;
+
 	if (wordstart + common > (int)linesize - 2)
 		return -1;
-
-	/* A fuzzy match doesn't start with the typed word, so the common prefix is meaningless */
-	for (i = 0; i < suggest.entry_count; i++)
-		if (!Suggest_EntryMatchesPrefix(&suggest.entries[i], line + wordstart, typed_len))
-			return -1;
 
 	dp_strlcpy(tail, line + *poslinepos, sizeof(tail));
 
