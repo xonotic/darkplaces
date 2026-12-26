@@ -4328,6 +4328,155 @@ void Suggest_Update(cmd_state_t *cmd, qbool is_console)
 	}
 }
 
+/* Wraps `text` to `width` and returns the number of lines. If `draw` is true,
+ * the lines are also drawn from (x, y) downwards, leaving out those below ymax.
+ */
+static int Suggest_WrapText(const char *text, float x, float y, float width, float ymax,
+		float size, dp_font_t *fnt, qbool draw)
+{
+	con_text_info_t ti;
+	size_t len = strlen(text);
+
+	/* alias values end with a newline, which would add an empty line */
+	while (len > 0 && text[len - 1] == '\n')
+		len--;
+
+	ti.font = fnt;
+	ti.alignment = 0;
+	ti.fontsize = size;
+	ti.x = x;
+	ti.y = y;
+	ti.width = width;
+	ti.ymin = y;
+	ti.ymax = ymax;
+	ti.continuationString = "";
+	ti.colorindex = -1;
+
+	return COM_Wordwrap(text, len, 0, width, Con_WordWidthFunc, &ti,
+			draw ? Con_DisplayLineFunc : Con_CountLineFunc, &ti);
+}
+
+/* Draws the name, value and description of the selected entry to the right of
+ * the popup. Without room there, it goes above the popup, or below the input line
+ * if that side has more space.
+ */
+static void Suggest_DrawDescription(float popup_x, float popup_y, float popup_w, float popup_bottom,
+		float size, dp_font_t *fnt)
+{
+	const suggest_entry_t *e = &suggest.entries[suggest.selected_index];
+	const float *color;
+	const char *label[2], *text[2];
+	const char *kind;
+	char title[SUGGEST_MAX_TEXT + 16];
+	static char quoted[MAX_INPUTLINE];
+	float x, y, w, h, text_w, ymax, room, above, below;
+	int i, count = 0, lines, title_lines, max_lines, shown;
+	qbool on_right = true, under_input = false;
+
+	if (e->value)
+	{
+		label[count] = "Value:";
+		if (e->type == SUGGEST_CVAR)
+		{
+			dpsnprintf(quoted, sizeof(quoted), "\"%s^7\"", e->value);
+			text[count++] = quoted;
+		}
+		else
+			text[count++] = e->value;
+	}
+	if (e->description && *e->description)
+	{
+		/* commands only have a description, so it needs no heading */
+		label[count] = e->type == SUGGEST_CMD ? NULL : "Description:";
+		text[count++] = e->description;
+	}
+	if (!count)
+		return; /* maps, files and nicks have neither */
+
+	kind = e->type == SUGGEST_CVAR ? "cvar" : e->type == SUGGEST_ALIAS ? "alias" : "command";
+	dpsnprintf(title, sizeof(title), "%s %s", kind, e->text);
+
+	x = popup_x + popup_w + SUGGEST_DESC_PAD;
+	w = min(vid_conwidth.value - x, SUGGEST_POPUP_WIDTH);
+	if (w < SUGGEST_DESC_MIN_WIDTH)
+	{
+		x = popup_x;
+		w = min(vid_conwidth.value - x, SUGGEST_POPUP_WIDTH);
+		on_right = false;
+	}
+
+	/* no wider than the longest line, long text still wraps at w */
+	text_w = DrawQ_TextWidth(title, 0, size, size, false, fnt);
+	for (i = 0; i < count; i++)
+	{
+		float line_w = DrawQ_TextWidth(text[i], 0, size, size, false, fnt);
+
+		if (label[i])
+			line_w = max(line_w, DrawQ_TextWidth(label[i], 0, size, size, false, fnt));
+		text_w = max(text_w, line_w);
+	}
+	w = min(w, text_w + 2 * SUGGEST_DESC_PAD + 1);
+	text_w = w - 2 * SUGGEST_DESC_PAD;
+
+	/* measure first, the position depends on the height */
+	title_lines = Suggest_WrapText(title, 0, 0, text_w, 0, size, fnt, false);
+	lines = title_lines;
+	for (i = 0; i < count; i++)
+		lines += (label[i] ? 1 : 0) + Suggest_WrapText(text[i], 0, 0, text_w, 0, size, fnt, false);
+
+	above = popup_y - SUGGEST_DESC_PAD;
+	below = vid_conheight.value - (popup_bottom + size + SUGGEST_DESC_PAD);
+	if (on_right)
+		room = vid_conheight.value;
+	else
+	{
+		under_input = lines * size + 2 * SUGGEST_DESC_PAD > above && below > above;
+		room = under_input ? below : above;
+	}
+
+	max_lines = (int)((room - 2 * SUGGEST_DESC_PAD) / size);
+	if (max_lines < 2 || text_w <= 0)
+		return;
+
+	shown = min(lines, max_lines);
+	h = shown * size + 2 * SUGGEST_DESC_PAD;
+	if (on_right)
+		y = max(0, popup_bottom - h); /* too tall, starts at the top and runs down */
+	else if (under_input)
+		y = popup_bottom + size + SUGGEST_DESC_PAD;
+	else
+		y = above - h;
+
+	DrawQ_Fill(x, y, w, h, 0, 0, 0, 0.95f, 0);
+	y += SUGGEST_DESC_PAD;
+
+	/* if the text doesn't fit, the last line is kept for "..." */
+	ymax = y + shown * size;
+	if (lines > max_lines)
+		ymax -= size;
+
+	color = suggest_entry_colors[(unsigned)e->type < SUGGEST_COUNT ? e->type : SUGGEST_CMD];
+
+	y += size * Suggest_WrapText(title, x + SUGGEST_DESC_PAD, y, text_w, ymax, size, fnt, true);
+	if (title_lines < shown) /* separator under the name */
+		DrawQ_Fill(x, y - size * 0.08f, w, size * 0.08f, 1, 1, 1, 0.3f, 0);
+
+	for (i = 0; i < count && y + size <= ymax + 0.001f; i++)
+	{
+		if (label[i])
+		{
+			DrawQ_String(x + SUGGEST_DESC_PAD, y, label[i], 0, size, size,
+					color[0], color[1], color[2], 1.0f, 0, NULL, false, fnt);
+			y += size;
+		}
+		y += size * Suggest_WrapText(text[i], x + SUGGEST_DESC_PAD, y, text_w, ymax, size, fnt, true);
+	}
+
+	if (lines > max_lines)
+		DrawQ_String(x + SUGGEST_DESC_PAD, ymax, "...", 0, size, size,
+				0.6f, 0.6f, 0.6f, 1.0f, 0, NULL, false, fnt);
+}
+
 
 void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 {
@@ -4429,4 +4578,6 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 	DrawQ_Fill(x, box_y + visible_count * line_h, box_w, footer_h, 0, 0, 0.1f, 0.85f, 0);
 	DrawQ_String(x + 4, box_y + visible_count * line_h, status, 0, inputsize,
 			inputsize, 0.6f, 0.6f, 0.6f, 1.0f, 0, NULL, false, fnt);
+
+	Suggest_DrawDescription(x, box_y, box_w, v, inputsize, fnt);
 }

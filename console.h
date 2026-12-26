@@ -173,6 +173,8 @@ const char *ConBuffer_GetLine(conbuffer_t *buf, int i);
 #define SUGGEST_MAX_TEXT   128       ///< Max size of the text in the entry
 #define SUGGEST_POPUP_WIDTH          480       ///< Clamp the text so it doesn't takeup whole screen
 #define SUGGEST_VISIBLE_ROWS     12       ///< Maximum number of visible entries in the popup
+#define SUGGEST_DESC_MIN_WIDTH       200       ///< Narrower than this, the description box goes above the popup
+#define SUGGEST_DESC_PAD               4       ///< Padding inside and around the description box
 
 /* Type of thing a suggestion entry refers to. */
 typedef enum suggest_type_e
