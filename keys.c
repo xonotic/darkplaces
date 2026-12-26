@@ -1159,7 +1159,7 @@ static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool 
 		return SUGGEST_KEY_IGNORED;
 
 	/* Dump the matches to the console, works with the popup closed too */
-	if (key == 'd' && KM_CTRL)
+	if (key == K_TAB && KM_SHIFT)
 	{
 		Suggest_Dump();
 		return SUGGEST_KEY_HANDLED;

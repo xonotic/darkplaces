@@ -3310,6 +3310,24 @@ static cvar_t suggest_fuzzy_match = {
 	"Toggle fuzzy matching algorithm. (0 = Disable, 1 = Enable)"
 };
 
+/* TODO: add support for `-1` to disable printing the group */
+static cvar_t suggest_dump_comment_cvars = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_dump_comment_cvars", "0",
+	"Comment out cvars in the suggestion dump. (0 = Disable, 1 = Enable)"
+};
+
+static cvar_t suggest_dump_comment_aliases = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_dump_comment_aliases", "0",
+	"Comment out aliases in the suggestion dump. (0 = Disable, 1 = Enable)"
+};
+
+static cvar_t suggest_dump_comment_cmds = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_dump_comment_cmds", "0",
+	"Comment out commands in the suggestion dump. (0 = Disable, 1 = Enable)"
+};
 /* Helpers */
 
 /* This fuzzy matching uses a modified version of Smith-Waterman algorithm (as fzf does).
@@ -3564,6 +3582,9 @@ void Suggest_Init(void)
 	/* Register cvars */
 	Cvar_RegisterVariable(&suggest_sort_mode);
 	Cvar_RegisterVariable(&suggest_fuzzy_match);
+	Cvar_RegisterVariable(&suggest_dump_comment_cvars);
+	Cvar_RegisterVariable(&suggest_dump_comment_aliases);
+	Cvar_RegisterVariable(&suggest_dump_comment_cmds);
 }
 
 void Suggest_Clear(void)
@@ -3674,49 +3695,91 @@ int Suggest_Accept(void)
 	return *poslinepos;
 }
 
-/* Prints every entry of the suggestion list to the console, like apropos does.
- */
+#define SUGGEST_DUMP_GREY "^xAAA"  ///< Color of the trailing comments.
+
 void Suggest_Dump(void)
 {
+	static const suggest_type_t order[] =
+	{
+		SUGGEST_CVAR, SUGGEST_CMD, SUGGEST_ALIAS, SUGGEST_MAP,
+		SUGGEST_FILE, SUGGEST_DIR, SUGGEST_NICK, SUGGEST_MENTION
+	};
+	static char description[MAX_INPUTLINE];
+	qbool printed = false;
+	size_t t;
 	int i;
 
-	for (i = 0; i < suggest.entry_count; i++)
+	for (t = 0; t < sizeof(order) / sizeof(order[0]); t++)
 	{
-		const suggest_entry_t *e = &suggest.entries[i];
-		const char *value = e->value ? e->value : "";
-		const char *description = e->description ? e->description : "";
+		int width = 0;
 
-		switch (e->type)
+		/* the longest name of the group sets the column */
+		for (i = 0; i < suggest.entry_count; i++)
+			if (suggest.entries[i].type == order[t])
+				width = max(width, (int)strlen(suggest.entries[i].text));
+		if (!width)
+			continue;
+
+		if (printed)
+			Con_Print("\n");
+		printed = true;
+
+		for (i = 0; i < suggest.entry_count; i++)
 		{
-			case SUGGEST_CVAR:
-				Con_Printf("^3%s^7 \"%s^7\" // cvar: %s\n", e->text, value, description);
-				break;
-			case SUGGEST_CMD:
-				Con_Printf("// ^2%s^7 // command: %s\n", e->text, description);
-				break;
-			case SUGGEST_ALIAS:
-				/* alias values already end with a newline */
-				Con_Printf("// ^5%s^7 // alias: %s", e->text, value);
-				if (!*value || value[strlen(value) - 1] != '\n')
-					Con_Print("\n");
-				break;
-			case SUGGEST_MAP:
-				Con_Printf("map %s\n", e->text);
-				break;
-			case SUGGEST_FILE:
-				Con_Printf("file %s\n", e->text);
-				break;
-			case SUGGEST_DIR:
-				Con_Printf("directory %s/\n", e->text);
-				break;
-			default:
-				/* nicks and mentions */
-				Con_Printf("player %s^7\n", e->text);
-				break;
+			const suggest_entry_t *e = &suggest.entries[i];
+			const char *value;
+			int pad, len;
+			char *c;
+
+			if (e->type != order[t])
+				continue;
+
+			pad = width - (int)strlen(e->text);
+			value = e->value ? e->value : "";
+			len = (int)strlen(value);
+			while (len > 0 && value[len - 1] == '\n')
+				len--;
+
+			/* a newline would end the comment, and colors would override the grey */
+			Suggest_StripColoredChars(e->description ? e->description : "", description, sizeof(description));
+			for (c = description; *c; c++)
+				if (*c == '\n')
+					*c = ' ';
+
+			switch (e->type)
+			{
+				case SUGGEST_CVAR:
+					Con_Printf("%s^3%s^7%*s \"%s^7\" " SUGGEST_DUMP_GREY "// ^7[\"%s^7\"]%s" SUGGEST_DUMP_GREY "%s^7\n",
+							suggest_dump_comment_cvars.integer ? SUGGEST_DUMP_GREY "// ^7" : "", e->text, pad, "",
+							value, e->cvar->defstring, *description ? " " : "", description);
+					break;
+				case SUGGEST_ALIAS:
+					Con_Printf("%salias ^5%s^7%*s \"%.*s^7\"\n",
+							suggest_dump_comment_aliases.integer ? SUGGEST_DUMP_GREY "// ^7" : "", e->text, pad, "", len, value);
+					break;
+				case SUGGEST_CMD:
+					Con_Printf("%s^2%s^7%*s%s%s^7\n",
+							suggest_dump_comment_cmds.integer ? SUGGEST_DUMP_GREY "// ^7" : "", e->text, *description ? pad : 0, "",
+							*description ? " " SUGGEST_DUMP_GREY "// " : "", description);
+					break;
+				case SUGGEST_MAP:
+					Con_Printf("map %s\n", e->text);
+					break;
+				case SUGGEST_FILE:
+					Con_Printf("file %s\n", e->text);
+					break;
+				case SUGGEST_DIR:
+					Con_Printf("directory %s/\n", e->text);
+					break;
+				default:
+					/* nicks and mentions */
+					Con_Printf("player %s^7\n", e->text);
+					break;
+			}
 		}
 	}
 
-	Con_Printf("%i results\n", suggest.entry_count);
+	Con_Printf("^8// ^x0af%i^7 ^8results^7\n", suggest.entry_count);
 }
 
 /* Returns true if the entry can be shown or completed as a continuation
