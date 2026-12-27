@@ -3279,25 +3279,10 @@ done:
  * ============================
  */
 
-/* NOTE: Color order must match suggest_type_t */
-static const float suggest_entry_colors[][4] =
-{
-	{0.4f, 1.0f, 0.4f, 1.0f},  /* CMD: green */
-	{1.0f, 0.9f, 0.3f, 1.0f},  /* CVAR: yellow */
-	{1.0f, 1.0f, 1.0f, 1.0f},  /* NICK: white */
-	{0.4f, 0.8f, 1.0f, 1.0f},  /* ALIAS: cyan */
-	{1.0f, 1.0f, 1.0f, 1.0f},  /* MENTION: white */
-	{1.0f, 0.65f, 0.3f, 1.0f}, /* MAP: orange */
-	{0.8f, 0.8f, 0.8f, 1.0f},  /* FILE: light grey */
-	{0.6f, 0.8f, 1.0f, 1.0f},  /* DIR: light blue */
-};
-
-static_assert(sizeof(suggest_entry_colors) / sizeof(suggest_entry_colors[0]) == SUGGEST_COUNT,
-               "suggest_entry_colors must match suggest_type_t");
-
 /* Globals */
 suggest_state_t suggest;
 
+/* cvars */
 static cvar_t suggest_sort_mode = {
 	CF_ARCHIVE | CF_CLIENT,
 	"suggest_sort_mode", "1",
@@ -3358,6 +3343,70 @@ static cvar_t suggest_color_match = {
 	"suggest_color_match", "1 0.5 0.75 1",
 	"Matched letters in the suggestion popup. (red green blue alpha, 0 to 1)"
 };
+
+static cvar_t suggest_color_cmd = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_cmd", "0.4 1 0.4",
+	"Text color of commands in the suggestions. (red green blue, 0 to 1)"
+};
+
+static cvar_t suggest_color_cvar = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_cvar", "1 0.9 0.3",
+	"Text color of cvars in the suggestions. (red green blue, 0 to 1)"
+};
+
+static cvar_t suggest_color_nick = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_nick", "1 1 1",
+	"Text color of nicknames in the suggestions. (red green blue, 0 to 1)"
+};
+
+static cvar_t suggest_color_alias = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_alias", "0.4 0.8 1",
+	"Text color of aliases in the suggestions. (red green blue, 0 to 1)"
+};
+
+static cvar_t suggest_color_mention = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_mention", "1 1 1",
+	"Text color of mentions in the suggestions. (red green blue, 0 to 1)"
+};
+
+static cvar_t suggest_color_map = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_map", "1 0.65 0.3",
+	"Text color of maps in the suggestions. (red green blue, 0 to 1)"
+};
+
+static cvar_t suggest_color_file = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_file", "0.8 0.8 0.8",
+	"Text color of files in the suggestions. (red green blue, 0 to 1)"
+};
+
+static cvar_t suggest_color_dir = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_dir", "0.6 0.8 1",
+	"Text color of directories in the suggestions. (red green blue, 0 to 1)"
+};
+
+/* Indexed by suggest_type_t */
+static cvar_t *const suggest_entry_colors[] =
+{
+	[SUGGEST_CMD] = &suggest_color_cmd,
+	[SUGGEST_CVAR] = &suggest_color_cvar,
+	[SUGGEST_NICK] = &suggest_color_nick,
+	[SUGGEST_ALIAS] = &suggest_color_alias,
+	[SUGGEST_MENTION] = &suggest_color_mention,
+	[SUGGEST_MAP] = &suggest_color_map,
+	[SUGGEST_FILE] = &suggest_color_file,
+	[SUGGEST_DIR] = &suggest_color_dir,
+};
+
+static_assert(sizeof(suggest_entry_colors) / sizeof(suggest_entry_colors[0]) == SUGGEST_COUNT,
+               "suggest_entry_colors must match suggest_type_t");
 
 /* Helpers */
 
@@ -3621,6 +3670,9 @@ void Suggest_Init(void)
 	Cvar_RegisterVariable(&suggest_color_border);
 	Cvar_RegisterVariable(&suggest_color_selected);
 	Cvar_RegisterVariable(&suggest_color_match);
+	/* Register entry colors */
+	for (int t = 0; t < SUGGEST_COUNT; t++)
+		Cvar_RegisterVariable(suggest_entry_colors[t]);
 }
 
 void Suggest_Clear(void)
@@ -4539,7 +4591,7 @@ static void Suggest_DrawDescription(float popup_x, float popup_y, float popup_w,
 		float size, dp_font_t *fnt)
 {
 	const suggest_entry_t *e = &suggest.entries[suggest.selected_index];
-	const float *color;
+	float color[4];
 	const char *label[3], *text[3];
 	const char *kind;
 	char title[SUGGEST_MAX_TEXT + 16];
@@ -4643,7 +4695,7 @@ static void Suggest_DrawDescription(float popup_x, float popup_y, float popup_w,
 	if (lines > max_lines)
 		ymax -= size;
 
-	color = suggest_entry_colors[(unsigned)e->type < SUGGEST_COUNT ? e->type : SUGGEST_CMD];
+	Suggest_GetColor(suggest_entry_colors[(unsigned)e->type < SUGGEST_COUNT ? e->type : SUGGEST_CMD], color);
 
 	y += size * Suggest_WrapText(title, x + SUGGEST_DESC_PAD, y, text_w, ymax, size, fnt, true);
 	if (title_lines < shown) /* separator under the name */
@@ -4672,7 +4724,7 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 	float box_w, box_h, box_y, line_h, sep_h, footer_h;
 	char status[64];
 	qbool more_above, more_below;
-	const float *color;
+	float color[4];
 	float match[4];
 
 	if (suggest.entry_count <= 0) return;
@@ -4722,7 +4774,7 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 		if ((unsigned)type >= SUGGEST_COUNT)
 			type = SUGGEST_CMD;
 
-		color = suggest_entry_colors[type];
+		Suggest_GetColor(suggest_entry_colors[type], color);
 
 		/* Highlight the selected entry */
 		if (selected) Suggest_Fill(x, row_y, box_w, line_h, &suggest_color_selected);
