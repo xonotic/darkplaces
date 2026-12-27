@@ -1162,6 +1162,7 @@ static int Key_HandleSuggestKeys(cmd_state_t *cmd, int key, int *linepos, qbool 
 	if (key == K_TAB && KM_SHIFT)
 	{
 		Suggest_Dump();
+		suggest.popup_visible = false;
 		return SUGGEST_KEY_HANDLED;
 	}
 
