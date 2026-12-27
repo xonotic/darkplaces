@@ -3287,7 +3287,7 @@ static const float suggest_entry_colors[][4] =
 	{1.0f, 1.0f, 1.0f, 1.0f},  /* NICK: white */
 	{0.4f, 0.8f, 1.0f, 1.0f},  /* ALIAS: cyan */
 	{1.0f, 1.0f, 1.0f, 1.0f},  /* MENTION: white */
-	{1.0f, 0.6f, 1.0f, 1.0f},  /* MAP: magenta */
+	{1.0f, 0.65f, 0.3f, 1.0f}, /* MAP: orange */
 	{0.8f, 0.8f, 0.8f, 1.0f},  /* FILE: light grey */
 	{0.6f, 0.8f, 1.0f, 1.0f},  /* DIR: light blue */
 };
@@ -3328,6 +3328,37 @@ static cvar_t suggest_dump_comment_cmds = {
 	"suggest_dump_comment_cmds", "0",
 	"Comment out commands in the suggestion dump. (0 = Disable, 1 = Enable)"
 };
+
+static cvar_t suggest_color_bg = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_bg", "0.03 0.11 0.2 0.96",
+	"Background of the suggestion popup and description box. (red green blue alpha, 0 to 1)"
+};
+
+static cvar_t suggest_color_header = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_header", "0.07 0.24 0.4 1",
+	"Background of the description title and popup footer. (red green blue alpha, 0 to 1)"
+};
+
+static cvar_t suggest_color_border = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_border", "0.35 0.62 0.82 1",
+	"Frame of the suggestion boxes. (red green blue alpha, 0 to 1)"
+};
+
+static cvar_t suggest_color_selected = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_selected", "0.55 0.2 0.1 0.95",
+	"Background of the selected suggestion. (red green blue alpha, 0 to 1)"
+};
+
+static cvar_t suggest_color_match = {
+	CF_ARCHIVE | CF_CLIENT,
+	"suggest_color_match", "1 0.5 0.75 1",
+	"Matched letters in the suggestion popup. (red green blue alpha, 0 to 1)"
+};
+
 /* Helpers */
 
 /* This fuzzy matching uses a modified version of Smith-Waterman algorithm (as fzf does).
@@ -3585,6 +3616,11 @@ void Suggest_Init(void)
 	Cvar_RegisterVariable(&suggest_dump_comment_cvars);
 	Cvar_RegisterVariable(&suggest_dump_comment_aliases);
 	Cvar_RegisterVariable(&suggest_dump_comment_cmds);
+	Cvar_RegisterVariable(&suggest_color_bg);
+	Cvar_RegisterVariable(&suggest_color_header);
+	Cvar_RegisterVariable(&suggest_color_border);
+	Cvar_RegisterVariable(&suggest_color_selected);
+	Cvar_RegisterVariable(&suggest_color_match);
 }
 
 void Suggest_Clear(void)
@@ -4468,6 +4504,33 @@ static int Suggest_WrapText(const char *text, float x, float y, float width, flo
 	return lines;
 }
 
+/* Reads "r g b [a]" from the cvar, or from its default if that doesn't parse. */
+static void Suggest_GetColor(const cvar_t *var, float c[4])
+{
+	c[3] = 1;
+	if (sscanf(var->string, "%f %f %f %f", &c[0], &c[1], &c[2], &c[3]) < 3)
+		sscanf(var->defstring, "%f %f %f %f", &c[0], &c[1], &c[2], &c[3]);
+}
+
+static void Suggest_Fill(float x, float y, float w, float h, const cvar_t *var)
+{
+	float c[4];
+
+	Suggest_GetColor(var, c);
+	DrawQ_Fill(x, y, w, h, c[0], c[1], c[2], c[3], 0);
+}
+
+/* Frame shared by the popup and the description box, draw it after the fills. */
+static void Suggest_DrawBorder(float x, float y, float w, float h, float size)
+{
+	float b = max(1.0f, size * 0.1f);
+
+	Suggest_Fill(x, y, w, b, &suggest_color_border);
+	Suggest_Fill(x, y + h - b, w, b, &suggest_color_border);
+	Suggest_Fill(x, y + b, b, h - 2 * b, &suggest_color_border);
+	Suggest_Fill(x + w - b, y + b, b, h - 2 * b, &suggest_color_border);
+}
+
 /* Draws the name, value and description of the selected entry to the right of
  * the popup. Without room there, it goes above the popup, or below the input line
  * if that side has more space.
@@ -4482,7 +4545,7 @@ static void Suggest_DrawDescription(float popup_x, float popup_y, float popup_w,
 	char title[SUGGEST_MAX_TEXT + 16];
 	static char quoted[MAX_INPUTLINE];
 	static char defquoted[MAX_INPUTLINE];
-	float x, y, w, h, text_w, ymax, room, above, below;
+	float x, y, w, h, text_w, ymax, room, above, below, title_h;
 	int i, count = 0, lines, title_lines, max_lines, shown;
 	qbool on_right = true, under_input = false;
 
@@ -4568,7 +4631,11 @@ static void Suggest_DrawDescription(float popup_x, float popup_y, float popup_w,
 	else
 		y = above - h;
 
-	DrawQ_Fill(x, y, w, h, 0, 0, 0, 0.95f, 0);
+	title_h = SUGGEST_DESC_PAD + min(title_lines, shown) * size;
+	Suggest_Fill(x, y, w, h, &suggest_color_bg);
+	Suggest_Fill(x, y, w, title_h, &suggest_color_header);
+	Suggest_DrawBorder(x, y, w, h, size);
+
 	y += SUGGEST_DESC_PAD;
 
 	/* if the text doesn't fit, the last line is kept for "..." */
@@ -4606,8 +4673,11 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 	char status[64];
 	qbool more_above, more_below;
 	const float *color;
+	float match[4];
 
 	if (suggest.entry_count <= 0) return;
+
+	Suggest_GetColor(&suggest_color_match, match);
 
 	line_h = inputsize;
 	sep_h = inputsize * 0.08f;
@@ -4618,7 +4688,7 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 	if (first > suggest.entry_count - visible_count)
 		first = max(0, suggest.entry_count - visible_count);
 
-	box_h = visible_count * line_h + footer_h + 4;
+	box_h = visible_count * line_h + footer_h;
 	box_w = 0;
 
 	/* Find the text with largest width, in the visible region */
@@ -4636,7 +4706,7 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 
 	box_y = v - box_h;
 
-	DrawQ_Fill(x, box_y, box_w, box_h, 0, 0, 0, 0.75f, 0);
+	Suggest_Fill(x, box_y, box_w, box_h, &suggest_color_bg);
 
 	for (row = 0; row < visible_count; row++)
 	{
@@ -4655,7 +4725,7 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 		color = suggest_entry_colors[type];
 
 		/* Highlight the selected entry */
-		if (selected) DrawQ_Fill(x, row_y, box_w, line_h, 0.3f, 0.3f, 0.5f, 0.75f, 0);
+		if (selected) Suggest_Fill(x, row_y, box_w, line_h, &suggest_color_selected);
 
 		DrawQ_String(x + 4, row_y, suggest.entries[i].text, 0, inputsize,
 				inputsize, color[0], color[1], color[2],
@@ -4679,12 +4749,12 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 				/* maxlen 0 means the whole string */
 				off = j ? DrawQ_TextWidth(text, j, inputsize, inputsize, false, fnt) : 0;
 				DrawQ_String(x + 4 + off, row_y, text + j, 1, inputsize, inputsize,
-						1.0f, 0.5f, 0.1f, 1.0f, 0, NULL, false, fnt);
+						match[0], match[1], match[2], match[3], 0, NULL, false, fnt);
 			}
 		}
 
 		if (row < visible_count - 1)
-			DrawQ_Fill(x, row_y + line_h - sep_h, box_w, sep_h, 1, 1, 1, 0.15f, 0);
+			DrawQ_Fill(x, row_y + line_h - sep_h, box_w, sep_h, 1, 1, 1, 0.08f, 0);
 	}
 
 	more_above = first > 0;
@@ -4696,9 +4766,11 @@ void Suggest_DrawPopup(float x, float v, float inputsize, dp_font_t *fnt)
 			more_below ? " v" : "  ");
 
 	/* Draw the footer containing the count and index of current selected entry */
-	DrawQ_Fill(x, box_y + visible_count * line_h, box_w, footer_h, 0, 0, 0.1f, 0.85f, 0);
+	Suggest_Fill(x, box_y + visible_count * line_h, box_w, footer_h, &suggest_color_header);
 	DrawQ_String(x + 4, box_y + visible_count * line_h, status, 0, inputsize,
 			inputsize, 0.6f, 0.6f, 0.6f, 1.0f, 0, NULL, false, fnt);
+
+	Suggest_DrawBorder(x, box_y, box_w, box_h, inputsize);
 
 	Suggest_DrawDescription(x, box_y, box_w, v, inputsize, fnt);
 }
